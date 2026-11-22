@@ -38,3 +38,11 @@ id = "status"
 title = "Web: server status"
 contexts = ["workspace"]
 command = ["bash", "scripts/web-ctl.sh", "status"]
+
+# Run every minute by systemd/herdr-web-watchdog.timer (optional, see README "Supervision"):
+# herdr does not supervise what the startup hook leaves running.
+[[actions]]
+id = "watchdog"
+title = "Web: restart the server if it died"
+contexts = ["workspace"]
+command = ["bash", "scripts/web-ctl.sh", "watchdog"]

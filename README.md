@@ -73,6 +73,7 @@ herdr plugin link "$PWD"
 | `herdr-web.start` | Web: start server | Starts the server; harmless if it already runs. herdr also runs it at startup. |
 | `herdr-web.stop` | Web: stop server | Stops the server, and anything else still listening on its port (a stale or hand-started copy). |
 | `herdr-web.status` | Web: server status | Prints the health counters and the URLs. |
+| `herdr-web.watchdog` | Web: restart the server if it died | Starts the server again when it was killed or stops answering; leaves alone a server you stopped. Meant for the timer in [Supervision](#supervision). |
 
 Run one with `herdr plugin action invoke herdr-web.<action>`. Their output (URLs, errors) is kept in herdr's plugin log: `herdr plugin log list --plugin herdr-web`. Clipboard and browser launching use what your system provides (`pbcopy`, `wl-copy`, `xclip`, `open`, `xdg-open`, …) and are skipped quietly when it is missing; `HERDR_WEB_OPEN=0` turns the browser launch off.
 
@@ -99,7 +100,7 @@ To use the mirror from another computer without exposing the port to your networ
 Everything the actions do goes through one script, so it works from a plain shell too. Run it from the plugin directory (`herdr plugin list --plugin herdr-web --json` shows it as `plugin_root`):
 
 ```bash
-bash scripts/web-ctl.sh start|stop|status|url|open
+bash scripts/web-ctl.sh start|stop|status|url|open|watchdog
 ```
 
 `url` only prints the URLs. The other commands do what the actions of the same name do.
@@ -152,6 +153,24 @@ Kitty-graphics images that programs draw in your panes appear in the page, align
 
 If nothing shows, see [Troubleshooting](#no-images).
 
+## Supervision
+
+herdr starts the server once, from the plugin's startup hook, and does not watch it afterwards. A server that is killed — by the kernel's OOM killer or a userspace one such as earlyoom when the machine runs out of memory — stays down until herdr itself restarts, and every tab keeps saying "reconnecting".
+
+On Linux with systemd, a user timer can bring it back within a minute. It runs the `watchdog` action through herdr, so the new server is started by herdr exactly like the first one:
+
+```bash
+dir=$(herdr plugin list --plugin herdr-web --json | jq -r '.. | .plugin_root? // empty' | head -n1)
+systemctl --user link "$dir/systemd/herdr-web-watchdog.service" "$dir/systemd/herdr-web-watchdog.timer"
+systemctl --user enable --now herdr-web-watchdog.timer
+```
+
+The units assume herdr in `~/.local/bin`, where its installer puts it; edit the paths in the `.service` file if yours lives elsewhere.
+
+- **What it does.** If the PID file is there and `/health` does not answer within 10 seconds, the server is killed (if it is still around) and started again. The watchdog writes one line to `server.log` (`watchdog: server 1234 is gone (killed or crashed); starting it again`) and is silent otherwise.
+- **What it leaves alone.** A server stopped with the `stop` action (it removes the PID file), a server that was never started, and everything while the herdr server is down: herdr's startup hook starts herdr-web with it.
+- **Turn it off.** `systemctl --user disable --now herdr-web-watchdog.timer`.
+
 ## Configuration
 
 Settings live in a `.env` file in the plugin's config directory — `herdr plugin config-dir herdr-web` prints it. Plain `KEY=value` lines; [`.env.example`](.env.example) lists them all. **Restart the server after any change** (the `stop` and `start` actions).
@@ -194,6 +213,7 @@ The **state directory** holds the token, `server.log`, the PID file and uploaded
 - `bun not found (set HERDR_WEB_BUN)`: Bun is not on the `PATH` herdr runs with. Install it, or put `HERDR_WEB_BUN=/path/to/bun` in the `.env`.
 - `bun >= 1.3.5 required` in the log: run `bun upgrade`.
 - The port is taken: choose another with `HERDR_WEB_PORT`.
+- The server worked and then vanished: something killed it, most often an out-of-memory killer (`journalctl -b | grep -iE 'earlyoom|oom'` on Linux). See [Supervision](#supervision) to have it brought back.
 
 **The page says "forbidden" (HTTP 403).** Open the URL that `open` or `url` prints; it carries `?token=…`. A deleted or regenerated token file invalidates old bookmarks and cookies. Behind a reverse proxy, check that it passes the original `Host` header (see [Security](#security)).
 

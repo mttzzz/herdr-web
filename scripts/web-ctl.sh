@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # herdr-web control script. Single entry point for the herdr actions and for manual use.
 #
-#   web-ctl.sh start|stop|status|url|open
+#   web-ctl.sh start|stop|status|url|open|watchdog
 #
 # Herdr injects HERDR_BIN_PATH, HERDR_PLUGIN_STATE_DIR, HERDR_PLUGIN_CONFIG_DIR and
 # HERDR_PLUGIN_CONTEXT_JSON; every one of them has a sane fallback so the script also
@@ -32,7 +32,8 @@ TOKEN_FILE="${HERDR_WEB_TOKEN_FILE:-$STATE_DIR/token}"
 
 # Herdr's injected environment is the only hint about which context asked; keep the last
 # invocation on disk so a misfiring keybinding can be diagnosed without instrumenting anything.
-printenv | sed -n '/^HERDR_/p' >"$STATE_DIR/last-invocation.env" 2>/dev/null || true
+# The watchdog runs every minute and would overwrite that hint with its own.
+[ "${1:-}" = watchdog ] || printenv | sed -n '/^HERDR_/p' >"$STATE_DIR/last-invocation.env" 2>/dev/null || true
 
 BUN="${HERDR_WEB_BUN:-}"
 if [ -z "$BUN" ]; then
@@ -45,8 +46,8 @@ die() {
   exit 1
 }
 
-healthy() {
-  curl -fsS -m 2 "$BASE/health" >/dev/null 2>&1
+healthy() {   # healthy [seconds to wait for the answer, 2]
+  curl -fsS -m "${1:-2}" "$BASE/health" >/dev/null 2>&1
 }
 
 read_token() {
@@ -104,6 +105,44 @@ cmd_status() {
   else
     echo "not running ($BASE)"
   fi
+}
+
+# is_server <pid>: that process is this plugin's server, not a recycled pid that now belongs to
+# something else (pids wrap around within hours on a busy machine).
+is_server() {
+  case "$(ps -o command= -p "$1" 2>/dev/null || true)" in
+    *"$ROOT/server/server.ts"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# herdr runs the startup hook once and does not supervise what it leaves running: a server that
+# was killed (the kernel's OOM killer, earlyoom) or stopped answering stays down until herdr
+# itself restarts. The watchdog brings it back; systemd/herdr-web-watchdog.timer runs it every
+# minute through the `watchdog` action, so the new server is started by herdr like the first
+# one. A server that was never started, or was stopped on purpose, is left alone: `stop`
+# removes the pidfile, a killed server leaves it behind.
+cmd_watchdog() {
+  [ -f "$PIDFILE" ] || return 0
+  # A generous wait: on a machine short of memory a live server answers slowly, and a restart
+  # drops every open tab.
+  healthy 10 && return 0
+  local pid why
+  pid="$(cat "$PIDFILE")"
+  if is_server "$pid"; then
+    why="server $pid does not answer $BASE/health"
+    # SIGKILL: a stuck event loop never reaches a SIGTERM handler.
+    kill -KILL "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      is_server "$pid" || break
+      sleep 0.1
+    done
+  else
+    why="server $pid is gone (killed or crashed)"
+  fi
+  rm -f "$PIDFILE"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) watchdog: $why; starting it again" | tee -a "$LOG"
+  cmd_start
 }
 
 print_urls() {
@@ -195,5 +234,6 @@ case "${1:-status}" in
   status) cmd_status ;;
   url) print_urls ;;
   open) cmd_open ;;
-  *) die "usage: web-ctl.sh start|stop|status|url|open" ;;
+  watchdog) cmd_watchdog ;;
+  *) die "usage: web-ctl.sh start|stop|status|url|open|watchdog" ;;
 esac

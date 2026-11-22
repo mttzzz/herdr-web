@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **Watchdog.** herdr starts the server once and does not supervise it, so a server killed by an out-of-memory killer stayed down until herdr restarted. The new `watchdog` action (`web-ctl.sh watchdog`) starts it again when its PID file is there and `/health` does not answer within 10 seconds, killing a hung one first; a server stopped with `stop` is left alone. `systemd/herdr-web-watchdog.{service,timer}` run it every minute through herdr on Linux; see *Supervision* in the README.
+
 ## 1.0.0 — 2026-10-07
 
 First public release.

@@ -1,0 +1,20 @@
+# Starts the herdr-web server again when it was killed or stopped answering: herdr runs the
+# plugin's startup hook once and does not supervise what it leaves running. Optional; see
+# "Supervision" in README.md. Assumes herdr in ~/.local/bin, where its installer puts it.
+[Unit]
+Description=herdr-web watchdog: restart the browser mirror if it was killed or stopped answering
+Documentation=https://github.com/mttzzz/herdr-web#supervision
+
+[Service]
+Type=oneshot
+# The herdr server is down: nothing to supervise, its startup hook starts herdr-web with it.
+# A non-zero exit here skips the run without marking the unit failed.
+ExecCondition=/bin/sh -c '%h/.local/bin/herdr workspace list >/dev/null 2>&1'
+# Through herdr, so a restarted server is started by herdr like the first one (its environment,
+# its process tree) and outlives this short-lived unit. The invoke returns as soon as herdr has
+# started the action: what the watchdog did is in server.log and `herdr plugin log list --plugin
+# herdr-web`. Its stdout is an acknowledgement in JSON every minute, so it goes nowhere; errors
+# still reach the journal.
+ExecStart=%h/.local/bin/herdr plugin action invoke watchdog --plugin herdr-web
+StandardOutput=null
+TimeoutStartSec=60
