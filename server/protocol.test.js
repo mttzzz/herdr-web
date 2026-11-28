@@ -11,6 +11,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BINARY, HTTP_BATCH_BYTES, decodeRecords, encodeRecord } from "./http-transport.ts";
+import "../web/http-socket.js";
 
 const ROOT = join(import.meta.dir, "..");
 /* Far from the mirror's default port (8793) and other common dev ports: a bind collision would
@@ -21,10 +23,48 @@ const IMG_ID = 4242;
 const PIXELS = 4 * 4 * 4; /* 4x4 rgba */
 
 let proc = null;
+const fake = join(dir, "fake-herdr.sh");
+
+function startMirror(port, overrides = {}) {
+  return Bun.spawn(["bun", join(ROOT, "server/server.ts")], {
+    env: {
+      ...process.env,
+      HERDR_WEB_PORT: String(port),
+      HERDR_WEB_HOST: "127.0.0.1",
+      HERDR_WEB_AUTH: "off",
+      HERDR_WEB_HTTP_TRANSPORT: "on",
+      HERDR_WEB_HTTP_HOLD_MS: "50",
+      HERDR_WEB_MAX_CLIENTS: "6",
+      HERDR_WEB_SESSION: "",
+      HERDR_WEB_STATE_DIR: dir,
+      HERDR_BIN_PATH: fake,
+      HERDR_CONFIG_PATH: join(dir, "missing-config.toml"),
+      /* short, so that "too late" fits in a test */
+      HERDR_WEB_LINGER_MS: "1500",
+      /* a page falls behind after a few KB, not after 64 */
+      HERDR_WEB_FLOW_HIGH: "16384",
+      HERDR_WEB_FLOW_LOW: "4096",
+      ...overrides,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+async function waitForMirror(port) {
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      if (res.ok) return;
+    } catch {}
+    if (Date.now() > deadline) throw new Error("mirror did not start");
+    await Bun.sleep(100);
+  }
+}
 
 beforeAll(async () => {
   const b64 = Buffer.alloc(PIXELS, 0x40).toString("base64");
-  const fake = join(dir, "fake-herdr.sh");
   writeFileSync(
     fake,
     `#!/bin/sh
@@ -46,35 +86,8 @@ done
   );
   chmodSync(fake, 0o755);
 
-  proc = Bun.spawn(["bun", join(ROOT, "server/server.ts")], {
-    env: {
-      ...process.env,
-      HERDR_WEB_PORT: String(PORT),
-      HERDR_WEB_HOST: "127.0.0.1",
-      HERDR_WEB_AUTH: "off",
-      HERDR_WEB_SESSION: "",
-      HERDR_WEB_STATE_DIR: dir,
-      HERDR_BIN_PATH: fake,
-      HERDR_CONFIG_PATH: join(dir, "missing-config.toml"),
-      /* short, so that "too late" fits in a test */
-      HERDR_WEB_LINGER_MS: "1500",
-      /* a page falls behind after a few KB, not after 64 */
-      HERDR_WEB_FLOW_HIGH: "16384",
-      HERDR_WEB_FLOW_LOW: "4096",
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-
-  const deadline = Date.now() + 15000;
-  for (;;) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/health`);
-      if (res.ok) break;
-    } catch {}
-    if (Date.now() > deadline) throw new Error("mirror did not start");
-    await Bun.sleep(100);
-  }
+  proc = startMirror(PORT);
+  await waitForMirror(PORT);
 });
 
 afterAll(() => {
@@ -213,8 +226,8 @@ test("a page without a version keeps the raw PTY stream it was built against", a
 
 /** A socket that stays open: frames as they come, the hellos and snapshot notes (with the index
  * of the frame that follows each), and its close code. */
-function openSocket(query) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?${query}`);
+function openSocket(query, Socket = WebSocket) {
+  const ws = new Socket(`ws://127.0.0.1:${PORT}/ws?${query}`);
   ws.binaryType = "arraybuffer";
   const frames = [];
   const hellos = [];
@@ -243,9 +256,12 @@ function openSocket(query) {
     send(obj) {
       ws.send(JSON.stringify(obj));
     },
+    input(text) {
+      ws.send(new TextEncoder().encode(text));
+    },
     close() {
       ws.close();
-      return closed.promise;
+      return Socket === WebSocket ? closed.promise : undefined;
     },
   };
 }
@@ -253,6 +269,7 @@ function openSocket(query) {
 const pidOf = (text) => /pid-(\d+);/.exec(text)?.[1];
 const pidsIn = (text) => new Set([...text.matchAll(/pid-(\d+);/g)].map((m) => m[1]));
 const v3 = (tab) => `cols=80&rows=24&v=3&tab=${tab}`;
+const openHttp = (query) => openSocket(query, HerdrHttpSocket);
 const termBytes = (frames) => frames.filter((f) => f[0] === 0x00).reduce((n, f) => n + f.length - 1, 0);
 /** the snapshot's terminal frame, as text, and its image ops */
 function snapshotOf(page, i = 0) {
@@ -353,33 +370,40 @@ test("a resume the seat cannot serve gets the whole screen", async () => {
   await back.close();
 });
 
-test("a page that falls behind skips to the screen as it is now, then gets the frames again", async () => {
-  const tab = "f6".repeat(16);
-  const page = openSocket(v3(tab));
-  await page.until(() => page.text().includes("tail-text"));
-  const pid = pidOf(page.text());
-  page.send({ t: "ack", n: termBytes(page.frames) }); /* this page acks: flow control on */
+test.each([["WebSocket", openSocket], ["HTTP", openHttp]])(
+  "%s flow control snapshots a page that falls behind, then resumes frames",
+  async (transport, open) => {
+    const tab = (transport === "HTTP" ? "f7" : "f6").repeat(16);
+    const page = open(v3(tab));
+    try {
+      await page.until(() => page.text().includes("tail-text"));
+      const pid = pidOf(page.text());
+      page.send({ t: "ack", n: termBytes(page.frames) }); /* this page acks: flow control on */
 
-  /* far more than the page may leave unparsed (16 KB here), then a line */
-  writeFileSync(join(dir, `say-${pid}`), "x".repeat(1024 * 1024) + "\nafter-the-flood;");
-  await Bun.sleep(1000);
-  const parsed = termBytes(page.frames);
-  /* frames stopped while the page had not acked them: it got a small part of the flood (one
-   * PTY read may come as a single frame of 100+ KB, so where they stop is not exact) */
-  expect(parsed).toBeLessThan(512 * 1024);
-  expect(page.text()).not.toContain("after-the-flood;");
+      /* far more than the page may leave unparsed (16 KB here), then a line */
+      writeFileSync(join(dir, `say-${pid}`), "x".repeat(1024 * 1024) + "\nafter-the-flood;");
+      await Bun.sleep(1000);
+      const parsed = termBytes(page.frames);
+      /* frames stopped while the page had not acked them: it got a small part of the flood (one
+       * PTY read may come as a single frame of 100+ KB, so where they stop is not exact) */
+      expect(parsed).toBeLessThan(512 * 1024);
+      expect(page.text()).not.toContain("after-the-flood;");
 
-  page.send({ t: "ack", n: parsed }); /* caught up */
-  await page.until(() => page.snapshots.length === 1 && page.frames.length > page.snapshots[0].at + 1);
-  expect(snapshotOf(page).screen).toContain("after-the-flood;");
-  expect(termBytes(page.frames)).toBeLessThan(parsed + 64 * 1024); /* the rest of the flood never came */
+      page.send({ t: "ack", n: parsed }); /* caught up */
+      await page.until(() => page.snapshots.length === 1 && page.frames.length > page.snapshots[0].at + 1);
+      expect(snapshotOf(page).screen).toContain("after-the-flood;");
+      expect(termBytes(page.frames)).toBeLessThan(parsed + 64 * 1024); /* the rest of the flood never came */
 
-  /* the stream goes on from the snapshot */
-  page.send({ t: "ack", n: termBytes(page.frames) });
-  writeFileSync(join(dir, `say-${pid}`), "next-line;");
-  await page.until(() => page.text().includes("next-line;"));
-  await page.close();
-});
+      /* the stream goes on from the snapshot */
+      page.send({ t: "ack", n: termBytes(page.frames) });
+      writeFileSync(join(dir, `say-${pid}`), "next-line;");
+      await page.until(() => page.text().includes("next-line;"));
+    } finally {
+      await page.close();
+      await untilHealth(({ clients }) => clients === 0);
+    }
+  },
+);
 
 /** Whether a WebSocket to the mirror opens with these request headers. */
 function opens(headers) {
@@ -405,4 +429,235 @@ test("a page of another site can neither open the terminal nor upload a file", a
 
 test("the mirror's own page, same origin, gets in", async () => {
   expect(await opens({ Origin: `http://127.0.0.1:${PORT}` })).toBe(true);
+});
+
+const endpoint = (path) => `http://127.0.0.1:${PORT}/h/${path}`;
+const post = (path, init) => fetch(endpoint(path), { method: "POST", ...init });
+
+async function untilHealth(pred) {
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    const counts = await health();
+    if (pred(counts)) return counts;
+    if (Date.now() > deadline) throw new Error(`unexpected health counters: ${JSON.stringify(counts)}`);
+    await Bun.sleep(10);
+  }
+}
+
+test("HTTP hello precedes the same tagged frames and image operations as WebSocket", async () => {
+  const page = openHttp("cols=80&rows=24&v=3");
+  try {
+    await page.until(() => placed(page.frames) && page.text().includes("tail-text"));
+    expect(page.hellos[0]).toMatchObject({ resumed: false, seq: 0, missed: 0 });
+    const ws = await collect("cols=80&rows=24&v=3", (frames) => placed(frames) && terminalText(frames).includes("tail-text"));
+    const withoutPid = (text) => text.replace(/pid-\d+;/, "");
+    expect(withoutPid(page.text())).toBe(withoutPid(terminalText(ws)));
+    expect(allOps(page.frames)).toEqual(allOps(ws));
+    const img = allOps(page.frames).find((op) => op.t === "img");
+    expect(img.url).toBe(`/img/${img.hash}`);
+    expect((await fetch(`http://127.0.0.1:${PORT}${img.url}`)).headers.get("content-type")).toBe("image/png");
+
+    const pid = pidOf(page.text());
+    page.input("from-http\n");
+    page.send({ t: "resize", cols: 85, rows: 25 });
+    await page.until(() => page.text().includes("from-http") && page.text().includes(`repaint-${pid};`));
+    expect(await untilHealth(({ clients }) => clients === 1)).toMatchObject({ clients: 1, httpClients: 1 });
+  } finally {
+    page.close();
+    await untilHealth(({ httpClients }) => httpClients === 0);
+  }
+});
+
+test("an HTTP tab resumes the running seat and receives only the frames it missed", async () => {
+  const query = v3("91".repeat(16));
+  const first = openHttp(query);
+  let back;
+  try {
+    await first.until(() => first.text().includes("tail-text"));
+    const pid = pidOf(first.text());
+    const [hello] = first.hellos;
+    const seen = hello.seq + first.frames.length;
+    first.close();
+    await untilHealth(({ httpClients }) => httpClients === 0);
+    writeFileSync(join(dir, `say-${pid}`), "http-while-away;");
+    await Bun.sleep(300);
+
+    back = openHttp(`${query}&resume=${hello.gen}.${seen}`);
+    await back.until(() => back.text().includes("http-while-away;"));
+    await Bun.sleep(200);
+    expect(back.hellos[0]).toMatchObject({ resumed: true, gen: hello.gen, seq: seen, missed: back.frames.length });
+    expect(back.text()).toBe("http-while-away;");
+    expect(back.snapshots).toHaveLength(0);
+  } finally {
+    first.close();
+    back?.close();
+    await untilHealth(({ httpClients }) => httpClients === 0);
+  }
+});
+
+test("HTTP and WebSocket can each take over the same seat and receive 4000 when displaced", async () => {
+  const query = v3("92".repeat(16));
+  const ws = openSocket(query);
+  let http;
+  let back;
+  try {
+    await ws.until(() => ws.text().includes("tail-text"));
+    const pid = pidOf(ws.text());
+    http = openHttp(query);
+    expect(await ws.closed).toBe(4000);
+    await http.until(() => http.text().includes(`repaint-${pid};`));
+    expect(snapshotOf(http).screen).toContain("hello-from-panetail-text");
+    back = openSocket(query);
+    expect(await http.closed).toBe(4000);
+    await back.until(() => back.text().includes(`repaint-${pid};`));
+    expect(pidsIn(back.text())).toEqual(new Set([pid]));
+  } finally {
+    http?.close();
+    if (back) await back.close();
+    await ws.close();
+  }
+});
+
+test("a removed HTTP session still reports that it was taken over", async () => {
+  const query = v3("93".repeat(16));
+  const opened = await post("open?" + query);
+  expect(opened.status).toBe(200);
+  const { sid } = await opened.json();
+  const ws = openSocket(query);
+  try {
+    await ws.until(() => ws.hellos.length === 1);
+    let after = 0;
+    for (;;) {
+      const res = await fetch(endpoint(`poll?sid=${sid}&after=${after}`));
+      if (res.status === 410) {
+        expect(res.headers.get("x-herdr-close-code")).toBe("4000");
+        break;
+      }
+      expect(res.status).toBe(200);
+      after += [...decodeRecords(new Uint8Array(await res.arrayBuffer()))].length;
+    }
+    const send = await post(`send?sid=${sid}&from=0`);
+    expect(send.status).toBe(410);
+    expect(send.headers.get("x-herdr-close-code")).toBe("4000");
+  } finally {
+    await post(`close?sid=${sid}`);
+    await ws.close();
+  }
+});
+
+test("a removed HTTP session still reports a normal close", async () => {
+  const { sid } = await (await post("open?v=3")).json();
+  expect((await post(`close?sid=${sid}`)).status).toBe(204);
+  const poll = (after) => fetch(endpoint(`poll?sid=${sid}&after=${after}`));
+  const res = await poll(0);
+  expect(res.status).toBe(200);
+  const count = [...decodeRecords(new Uint8Array(await res.arrayBuffer()))].length;
+  const gone = await poll(count);
+  expect(gone.status).toBe(410);
+  expect(gone.headers.get("x-herdr-close-code")).toBe("1000");
+});
+
+test("HTTP routes check origin, version, session identity and send size", async () => {
+  const foreign = { Origin: "http://foreign.example" };
+  for (const [path, method] of [["open?v=3", "POST"], ["poll", "GET"], ["send", "POST"], ["close", "POST"]]) {
+    const res = await fetch(endpoint(path), { method, headers: foreign });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  }
+  expect((await post("open?v=2")).status).toBe(400);
+  expect((await fetch(endpoint("poll?sid=unknown&after=0"))).status).toBe(410);
+  expect((await post("send?sid=unknown&from=0")).status).toBe(410);
+  expect((await post("close?sid=unknown")).status).toBe(204);
+
+  const res = await post("open?v=3");
+  expect(res.status).toBe(200);
+  expect(res.headers.get("cache-control")).toBe("no-store");
+  const { sid, hold } = await res.json();
+  expect(sid).toMatch(/^[0-9a-f]{32}$/);
+  expect(hold).toBe(50);
+  try {
+    const poll = await fetch(endpoint(`poll?sid=${sid}&after=0`));
+    const [hello] = [...decodeRecords(new Uint8Array(await poll.arrayBuffer()))];
+    expect(JSON.parse(new TextDecoder().decode(hello.payload)).t).toBe("hello");
+    expect(poll.headers.get("content-type")).toBe("application/octet-stream");
+    const send = (body, from) => post(`send?sid=${sid}&from=${from}`, {
+      body, headers: { "content-type": "application/octet-stream" },
+    });
+    expect((await send(new Uint8Array(HTTP_BATCH_BYTES + 1), 0)).status).toBe(413);
+    expect((await send(encodeRecord(BINARY, Uint8Array.of(120)), 2)).status).toBe(409);
+  } finally {
+    expect((await post(`close?sid=${sid}`)).status).toBe(204);
+    expect((await post(`close?sid=${sid}`)).status).toBe(204);
+  }
+});
+
+test("HTTP and WebSocket share the active client limit", async () => {
+  const sessions = [];
+  const ws = openSocket("v=3");
+  try {
+    await ws.until(() => ws.hellos.length === 1);
+    const probe = () => fetch(`http://127.0.0.1:${PORT}/ws?v=3`);
+    const available = await probe();
+    const status = await health();
+    expect(status.httpTransport).toBe(true);
+    expect(available.status).toBe(400);
+    expect(available.headers.get("x-herdr-web-instance")).toBe(status.instance);
+    for (let i = 0; i < 5; i++) {
+      const res = await post("open?v=3");
+      expect(res.status).toBe(200);
+      sessions.push((await res.json()).sid);
+    }
+    expect(await health()).toMatchObject({ clients: 6, httpClients: 5 });
+    expect((await post("open?v=3")).status).toBe(429);
+    expect(await opens({})).toBe(false);
+    const full = await probe();
+    expect(full.status).toBe(429);
+    expect(full.headers.has("x-herdr-web-instance")).toBe(false);
+  } finally {
+    await Promise.all(sessions.map((sid) => post(`close?sid=${sid}`)));
+    await ws.close();
+  }
+});
+
+test("each HTTP route authenticates independently using the query token or cookie", async () => {
+  const port = PORT + 1000;
+  const token = "test-http-token";
+  const tokenFile = join(dir, "http-token");
+  writeFileSync(tokenFile, token);
+  const mirror = startMirror(port, { HERDR_WEB_AUTH: "token", HERDR_WEB_TOKEN_FILE: tokenFile });
+  const request = (path, options) => fetch(`http://127.0.0.1:${port}/${path}`, options);
+  try {
+    await waitForMirror(port);
+    expect((await request("h/open?v=3", { method: "POST" })).status).toBe(403);
+    const res = await request(`h/open?v=3&token=${token}`, { method: "POST" });
+    expect(res.status).toBe(200);
+    const { sid } = await res.json();
+    for (const [route, method] of [["poll", "GET"], ["send", "POST"], ["close", "POST"]]) {
+      expect((await request(`h/${route}?sid=${sid}&after=0&from=0`, { method })).status).toBe(403);
+    }
+    const headers = { Cookie: `herdr_web_token=${token}` };
+    expect((await request(`h/poll?sid=${sid}&after=0`, { headers })).status).toBe(200);
+    expect((await request(`h/close?sid=${sid}`, { method: "POST", headers })).status).toBe(204);
+  } finally {
+    mirror.kill();
+    await mirror.exited;
+  }
+});
+
+test("turning HTTP transport off disables all HTTP routes", async () => {
+  const port = PORT + 2000;
+  const mirror = startMirror(port, { HERDR_WEB_HTTP_TRANSPORT: "off", HERDR_WEB_AUTH: "token" });
+  try {
+    await waitForMirror(port);
+    const health = await fetch(`http://127.0.0.1:${port}/health`);
+    expect((await health.json()).httpTransport).toBe(false);
+    for (const [path, method] of [["open", "POST"], ["poll", "GET"], ["send", "POST"], ["close", "POST"]]) {
+      const res = await fetch(`http://127.0.0.1:${port}/h/${path}`, { method, headers: { Origin: "null" } });
+      expect(res.status).toBe(404);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+  } finally {
+    mirror.kill();
+    await mirror.exited;
+  }
 });

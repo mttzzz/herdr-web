@@ -186,6 +186,8 @@ echo 'HERDR_WEB_HOST=0.0.0.0' >> "$(herdr plugin config-dir herdr-web)/.env"
 | `HERDR_WEB_SESSION` | *(empty)* | Named herdr session to mirror; empty means the default session. |
 | `HERDR_WEB_MAX_CLIENTS` | `6` | Simultaneous tabs. Extra connections get HTTP 429. Each tab is a real herdr client process. |
 | `HERDR_WEB_LINGER_MS` | `15000` | How long a tab's herdr client waits for its tab to come back after the socket closes (a reload, a dropped Wi-Fi). `0` ends the client at once. |
+| `HERDR_WEB_HTTP_TRANSPORT` | `on` | Set to `off` to disable the HTTP long-polling endpoints. |
+| `HERDR_WEB_HTTP_HOLD_MS` | `25000` | Maximum time the server holds an empty poll, in milliseconds. |
 | `HERDR_WEB_TOKEN_FILE` | `<state dir>/token` | Where the auth token is kept. Generated on first start, mode `600`. |
 | `HERDR_WEB_AUTH` | `token` | `off` disables authentication entirely — see [Security](#security). |
 | `HERDR_WEB_BUN` | *(auto)* | The `bun` binary the control script uses; by default `bun` from `PATH`, else `~/.bun/bin/bun`. |
@@ -199,9 +201,9 @@ The **state directory** holds the token, `server.log`, the PID file and uploaded
 > **The mirror is a full interactive terminal running as your user.** Whoever can open the page can do anything you can do in herdr: run commands in any pane, read their output, drive your coding agents. Treat the URL — it contains the token — like a password.
 
 - **Loopback by default.** The server listens on `127.0.0.1` only, so other machines cannot reach it until you change `HERDR_WEB_HOST` (for example to `0.0.0.0`).
-- **Token.** On first start the server generates a random token and stores it with mode `600`. Every route except `/health` (a liveness probe that returns counters only) answers 403 without it. To revoke it: stop the server, delete the token file, start again — old URLs and cookies stop working. `open` prints the URL and puts it on the clipboard and in a notification, so share it deliberately.
+- **Token.** On first start the server generates a random token and stores it with mode `600`. `/health` is a public liveness probe. The terminal, uploads, and assets require the token. To revoke it, stop the server, delete the token file, then start again. `open` prints the URL and puts it on the clipboard and in a notification, so share it deliberately.
 - **No TLS.** The mirror speaks plain HTTP and WebSocket. On a shared or untrusted network the token, your keystrokes and your screen can be read by anyone on the path, so enable LAN mode only on networks you trust. **Do not forward the port to the internet.** To reach your machine from outside, use a VPN such as WireGuard or Tailscale, or an SSH tunnel.
-- **Other websites cannot drive it.** `/ws` and `/paste` answer 403 to a request whose `Origin` names another host, so a web page you happen to browse cannot reach the mirror from your own browser — even with authentication off. If you put a reverse proxy in front (to add TLS, for example), it must pass the original `Host` header through: Caddy does by default, with nginx add `proxy_set_header Host $host;` (and the usual WebSocket upgrade headers). Otherwise the page gets 403 on `/ws`.
+- **Other websites cannot drive it.** `/ws`, `/paste`, and enabled `/h/*` routes answer 403 to a request whose `Origin` names another host, including when authentication is off. Disabled `/h/*` routes return 404 before checking the token or Origin. A reverse proxy must pass the original `Host` header through. Caddy does this by default. For nginx, add `proxy_set_header Host $host;` and the WebSocket upgrade headers.
 - **`HERDR_WEB_AUTH=off`** removes the token: anyone who reaches the port gets the terminal. Use it only on a network you control end to end, never together with port forwarding. The server logs a warning at startup.
 
 ## Troubleshooting
@@ -218,6 +220,10 @@ The **state directory** holds the token, `server.log`, the PID file and uploaded
 **The page says "forbidden" (HTTP 403).** Open the URL that `open` or `url` prints; it carries `?token=…`. A deleted or regenerated token file invalidates old bookmarks and cookies. Behind a reverse proxy, check that it passes the original `Host` header (see [Security](#security)).
 
 **The page keeps saying "reconnecting".** If other tabs are open you may be at `HERDR_WEB_MAX_CLIENTS` (default 6); extra connections get HTTP 429. Otherwise check that the server runs (see above).
+
+**A company network blocks WebSocket.** The page can fall back to long polling after repeated handshake failures if it can verify that the same server enables HTTP transport and has room for the tab. A stalled handshake gets 5, 10, then 20 seconds across retries. The browser remembers the fallback for 24 hours once the HTTP session receives `hello`. If a proxy blocks the check itself, use `?transport=http` to force HTTP. Use `?transport=auto` to clear the remembered choice once and try WebSocket first again. Use `&transport=http` if the URL already has a query string.
+
+**Several tabs on HTTP/1.1 make input or images stall.** Each HTTP tab keeps a poll open, and browsers share a small connection pool per origin, commonly six connections. Close unused tabs or use a reverse proxy that serves HTTP/2 or HTTP/3 to the browser.
 
 **The page says "herdr failed to start".** The server could not launch the `herdr` binary; the log has the error. When the server is started by hand rather than by herdr, `herdr` must be on its `PATH` (or set `HERDR_BIN_PATH`).
 
@@ -246,7 +252,7 @@ The **state directory** holds the token, `server.log`, the PID file and uploaded
 
 ## How it works
 
-Each browser tab runs a real `herdr` client in a PTY on the server (Bun) and streams its output to xterm.js over a WebSocket. Around that stream the server:
+Each browser tab runs a real `herdr` client in a PTY on the server (Bun) and sends its output to xterm.js over WebSocket or HTTP long polling. Around that stream the server:
 
 - **keeps the client** (15 s by default) after its socket closes, so a reload or a Wi-Fi blip resumes in milliseconds: missed frames are replayed, or the screen is restored from a headless xterm that tracks every tab;
 - **throttles by acknowledgement**: a page that cannot keep up skips frames and receives a snapshot instead of falling behind;

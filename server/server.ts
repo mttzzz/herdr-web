@@ -26,6 +26,7 @@ import { createImageStore, workerEncoder } from "./image-store.ts";
 import { createKittyStream, type KittyStream, type Op } from "./kitty-stream.ts";
 import { createScreen, type Screen } from "./screen.ts";
 import { encodePng } from "./png.ts";
+import { BACKPRESSURE_BYTES, createHttpConn, HTTP_BATCH_BYTES, type HttpConn } from "./http-transport.ts";
 
 /* ---------- version gate ---------- */
 
@@ -52,6 +53,10 @@ const PORT = parseInt(process.env.HERDR_WEB_PORT ?? "8793", 10);
 const HOST = process.env.HERDR_WEB_HOST ?? "127.0.0.1";
 const SESSION = process.env.HERDR_WEB_SESSION ?? "";
 const MAX_CLIENTS = parseInt(process.env.HERDR_WEB_MAX_CLIENTS ?? "6", 10);
+const HTTP_TRANSPORT = (process.env.HERDR_WEB_HTTP_TRANSPORT ?? "on").toLowerCase() !== "off";
+const httpHold = Number(process.env.HERDR_WEB_HTTP_HOLD_MS ?? "25000");
+const HTTP_HOLD_MS = Number.isSafeInteger(httpHold) && httpHold > 0 && httpHold <= 2_147_483_647
+  ? httpHold : 25_000;
 /* How long a tab's herdr client waits for the tab to come back after its socket closed. */
 const LINGER_MS = parseInt(process.env.HERDR_WEB_LINGER_MS ?? "15000", 10);
 /* What a tab that lost only its socket gets back without a repaint: the newest frames of its
@@ -139,6 +144,7 @@ const STATIC: Record<string, { path: string; type: string }> = {
   "/": { path: join(ROOT, "web/index.html"), type: "text/html; charset=utf-8" },
   "/app.js": { path: join(ROOT, "web/app.js"), type: "text/javascript" },
   "/kitty-view.js": { path: join(ROOT, "web/kitty-view.js"), type: "text/javascript" },
+  "/http-socket.js": { path: join(ROOT, "web/http-socket.js"), type: "text/javascript" },
   "/fonts/JetBrainsMonoNFM-Regular.woff2": { path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Regular.woff2"), type: "font/woff2" },
   "/fonts/JetBrainsMonoNFM-Bold.woff2": { path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Bold.woff2"), type: "font/woff2" },
   "/icons/favicon.png": { path: join(ROOT, "web/icons/favicon.png"), type: "image/png" },
@@ -257,7 +263,7 @@ interface Seat {
   cellW: number;
   cellH: number;
   out: { buf: Uint8Array; len: number };
-  ws: Ws | null;
+  conn: Conn | null;
   linger: ReturnType<typeof setTimeout> | null;
   /** names the numbering: a page resumes only the stream it counted */
   gen: string;
@@ -274,7 +280,8 @@ interface Seat {
 }
 
 /** Per connection: what the page asked for, and the seat it streams from. */
-type WsData = {
+type ConnData = {
+  transport: "ws" | "http";
   cols: number;
   rows: number;
   proto: Proto;
@@ -287,9 +294,21 @@ type WsData = {
   flow: { sent: number; acked: number | null };
   seat: Seat | null;
 };
-type Ws = Bun.ServerWebSocket<WsData>;
+export interface Conn {
+  readonly readyState: number;
+  data: ConnData;
+  send(msg: string | Uint8Array, compress?: boolean): number;
+  close(code?: number, reason?: string): void;
+}
 
 let clients = 0;
+let httpClients = 0;
+const httpSessions = new Map<string, HttpConn>();
+// Keep close details after the full record queue expires, for suspended tabs.
+const httpClosed = new Map<string, { code: number; reason: string; expires: number }>();
+const HTTP_CLOSED_TTL_MS = 60_000;
+const MAX_HTTP_CLOSED = 1024;
+const serverInstance = randomBytes(8).toString("hex");
 let legacyClients = 0;
 let sendDropped = 0;
 let sendBackpressure = 0;
@@ -334,10 +353,10 @@ let endedPayloadBytes = 0;
 const FLOW_HIGH = parseInt(process.env.HERDR_WEB_FLOW_HIGH ?? String(64 * 1024), 10);
 const FLOW_LOW = parseInt(process.env.HERDR_WEB_FLOW_LOW ?? String(16 * 1024), 10);
 
-function checkFlow(ws: Ws): void {
-  const seat = ws.data.seat;
-  const { sent, acked } = ws.data.flow;
-  if (!seat?.screen || seat.ws !== ws || acked === null) return;
+function checkFlow(conn: Conn): void {
+  const seat = conn.data.seat;
+  const { sent, acked } = conn.data.flow;
+  if (!seat?.screen || seat.conn !== conn || acked === null) return;
   if (!seat.skipping && sent - acked > FLOW_HIGH) seat.skipping = true;
   else if (seat.skipping && !seat.snap && sent - acked <= FLOW_LOW) wantSnapshot(seat);
 }
@@ -352,54 +371,54 @@ function wantSnapshot(seat: Seat): void {
  * herdr is between frames: inside one, the images already parsed are in the stream's state
  * while their ops wait for the frame's end (server/kitty-stream.ts). */
 function trySnapshot(seat: Seat): void {
-  const ws = seat.ws;
+  const conn = seat.conn;
   const screen = seat.screen;
-  if (seat.snap !== "wanted" || !ws || !screen || !seat.ks || !screen.atRest || seat.ks.inFrame()) return;
+  if (seat.snap !== "wanted" || !conn || !screen || !seat.ks || !screen.atRest || seat.ks.inFrame()) return;
   seat.snap = "taking";
   const at = seat.seq;
   const { modes, ops } = seat.ks.snapshot();
   for (const op of ops) if (op.t === "img" && images.has(op.hash)) op.url = "/img/" + op.hash;
   void screen.snapshot().then((cells) => {
-    if (seat.ws !== ws || seat.snap !== "taking") return;
+    if (seat.conn !== conn || seat.snap !== "taking") return;
     seat.snap = null;
     const after = keptFrom(seat, at);
     if (!after) return wantSnapshot(seat); /* what came meanwhile is no longer all kept */
     /* for the page's count: these two frames are the snapshot, frame `at` comes next */
-    ws.send(JSON.stringify({ t: "snapshot", seq: at, frames: 2 }));
+    conn.send(JSON.stringify({ t: "snapshot", seq: at, frames: 2 }));
     const term = new Uint8Array(1 + cells.length + modes.length);
     term[0] = TAG_TERM;
     term.set(cells, 1);
     term.set(modes, 1 + cells.length);
     seat.skipping = false;
     snapshotsSent++;
-    sendFrame(ws, term, true);
-    sendFrame(ws, opsFrame(ops, []), true);
+    sendFrame(conn, term, true);
+    sendFrame(conn, opsFrame(ops, []), true);
     for (const frame of after) {
       if (seat.skipping) break; /* behind again already: the next snapshot covers the rest */
-      sendFrame(ws, frame, frame[0] === TAG_OPS);
+      sendFrame(conn, frame, frame[0] === TAG_OPS);
     }
   });
 }
 
-function sendFrame(ws: Ws, frame: Uint8Array, compress: boolean): void {
-  if (ws.readyState !== 1) return;
+function sendFrame(conn: Conn, frame: Uint8Array, compress: boolean): void {
+  if (conn.readyState !== 1) return;
   if (frame[0] === TAG_OPS) sentOpsBytes += frame.length;
   else sentTermBytes += frame.length;
-  const res = ws.send(frame, compress);
+  const res = conn.send(frame, compress);
   /* 0 = Bun dropped the message. Silently losing terminal bytes desynchronizes the grid
    * for good, so close instead and let the page reconnect (herdr repaints from scratch). */
   if (res === 0) {
     sendDropped++;
-    console.error(`[ws] send dropped ${frame.length}B — closing so the client can resync`);
+    console.error(`[${conn.data.transport}] send dropped ${frame.length}B — closing so the client can resync`);
     try {
-      ws.close(1013, "overloaded");
+      conn.close(1013, "overloaded");
     } catch {}
     return;
   }
   if (res === -1) sendBackpressure++;
   if (frame[0] === TAG_TERM) {
-    ws.data.flow.sent += frame.length - 1;
-    checkFlow(ws);
+    conn.data.flow.sent += frame.length - 1;
+    checkFlow(conn);
   }
 }
 
@@ -420,7 +439,7 @@ function emit(seat: Seat, frame: Uint8Array, compress: boolean): void {
       k.head = 0;
     }
   }
-  if (seat.ws && !seat.skipping) sendFrame(seat.ws, frame, compress);
+  if (seat.conn && !seat.skipping) sendFrame(seat.conn, frame, compress);
 }
 
 function flushPlain(seat: Seat): void {
@@ -511,7 +530,7 @@ function pump(seat: Seat, bytes: Uint8Array): void {
   const ks = seat.ks;
   if (!ks) {
     /* Pre-protocol page: byte-for-byte what it was built against. */
-    if (seat.ws?.readyState === 1) seat.ws.send(bytes);
+    if (seat.conn?.readyState === 1) seat.conn.send(bytes);
     return;
   }
   const { plain, ops, payloads } = ks.push(bytes);
@@ -524,18 +543,18 @@ function pump(seat: Seat, bytes: Uint8Array): void {
   if (seat.snap === "wanted") trySnapshot(seat);
 }
 
-function newSeat(ws: Ws): Seat {
+function newSeat(conn: Conn): Seat {
   const seat: Seat = {
-    tab: ws.data.tab,
-    proto: ws.data.proto,
+    tab: conn.data.tab,
+    proto: conn.data.proto,
     proc: null,
     ks: null,
-    cols: ws.data.cols,
-    rows: ws.data.rows,
+    cols: conn.data.cols,
+    rows: conn.data.rows,
     cellW: 8,
     cellH: 16,
     out: { buf: new Uint8Array(PLAIN_FRAME_BYTES + 1), len: 1 },
-    ws,
+    conn,
     linger: null,
     gen: randomBytes(8).toString("hex"),
     seq: 0,
@@ -552,7 +571,7 @@ function newSeat(ws: Ws): Seat {
     });
   }
   if (keeps(seat)) seat.screen = createScreen(seat.cols, seat.rows);
-  ws.data.seat = seat;
+  conn.data.seat = seat;
   seats.add(seat);
   if (seat.tab) {
     const prev = seatsByTab.get(seat.tab);
@@ -590,10 +609,10 @@ function park(seat: Seat): boolean {
   if (!seat.tab || !seat.proc || seat.proto < 3 || LINGER_MS <= 0) return false;
   seat.linger = setTimeout(() => endSeat(seat), LINGER_MS);
   let waiting = 0;
-  for (const s of seats) if (!s.ws && s.proc) waiting++;
+  for (const s of seats) if (!s.conn && s.proc) waiting++;
   for (const s of seats) {
     if (waiting <= MAX_CLIENTS) break;
-    if (s.ws || !s.proc) continue;
+    if (s.conn || !s.proc) continue;
     endSeat(s);
     waiting--;
   }
@@ -604,8 +623,8 @@ function park(seat: Seat): boolean {
  * seat's stream. `seq` numbers the next binary frame. `resumed`: the page keeps its screen and
  * gets the `missed` frames it lost; otherwise the whole screen follows: a snapshot for a running
  * herdr client (`{"t":"snapshot"}`, see trySnapshot), a first paint for a new one. */
-function hello(ws: Ws, seat: Seat, missed: number | null): void {
-  ws.send(
+function hello(conn: Conn, seat: Seat, missed: number | null): void {
+  conn.send(
     JSON.stringify({
       t: "hello",
       prefix: HERDR_PREFIX,
@@ -632,13 +651,13 @@ function keptFrom(seat: Seat, seq: number): Uint8Array[] | null {
  * its images at once instead of waiting 5-90 ms for herdr's repaint, and SIGWINCH all the
  * same: herdr's own repaint has the last word on the screen (a resize to the same size would
  * not signal). */
-function takeOver(seat: Seat, ws: Ws): boolean {
+function takeOver(seat: Seat, conn: Conn): boolean {
   if (seat.linger) {
     clearTimeout(seat.linger);
     seat.linger = null;
   }
-  const prev = seat.ws;
-  if (prev && prev !== ws) {
+  const prev = seat.conn;
+  if (prev && prev !== conn) {
     /* Another page with this tab id holds the seat: the newcomer takes it, the other picks a
      * new id. A reload whose old socket has not closed yet lands here too, harmlessly. */
     prev.data.seat = null;
@@ -646,23 +665,23 @@ function takeOver(seat: Seat, ws: Ws): boolean {
       prev.close(CLOSE_TAKEN_OVER, "tab id taken over");
     } catch {}
   }
-  seat.ws = ws;
-  ws.data.seat = seat;
+  seat.conn = conn;
+  conn.data.seat = seat;
   seat.skipping = false;
   seat.snap = null;
   const proc = seat.proc;
-  const resized = ws.data.cols !== seat.cols || ws.data.rows !== seat.rows;
+  const resized = conn.data.cols !== seat.cols || conn.data.rows !== seat.rows;
   if (resized) {
-    seat.cols = ws.data.cols;
-    seat.rows = ws.data.rows;
+    seat.cols = conn.data.cols;
+    seat.rows = conn.data.rows;
     seat.screen?.resize(seat.cols, seat.rows);
     proc?.terminal?.resize(seat.cols, seat.rows); /* the kernel signals, herdr repaints */
   }
-  const resume = ws.data.resume;
+  const resume = conn.data.resume;
   const missed = resume?.gen === seat.gen ? keptFrom(seat, resume.seq) : null;
-  hello(ws, seat, missed ? missed.length : null);
+  hello(conn, seat, missed ? missed.length : null);
   if (missed) {
-    for (const frame of missed) sendFrame(ws, frame, frame[0] === TAG_OPS);
+    for (const frame of missed) sendFrame(conn, frame, frame[0] === TAG_OPS);
     return true;
   }
   seat.skipping = true;
@@ -703,14 +722,14 @@ function startClient(seat: Seat): HerdrClientProc {
       },
     },
     onExit(_proc, exitCode) {
-      const ws = seat.ws;
+      const conn = seat.conn;
       endSeat(seat);
-      if (!ws) return;
+      if (!conn) return;
       try {
-        ws.send(JSON.stringify({ t: "exit", code: exitCode }));
+        conn.send(JSON.stringify({ t: "exit", code: exitCode }));
       } catch {}
       try {
-        ws.close();
+        conn.close(1000, "detached");
       } catch {}
     },
   });
@@ -744,12 +763,232 @@ function foreignOrigin(req: Request, url: URL): boolean {
   }
 }
 
-const server = Bun.serve<WsData>({
+function parseConnParams(url: URL, transport: ConnData["transport"] = "ws"): ConnData {
+  const cols = clamp(parseInt(url.searchParams.get("cols") ?? "80", 10) || 80, 20, 500);
+  const rows = clamp(parseInt(url.searchParams.get("rows") ?? "24", 10) || 24, 10, 200);
+  const v = parseInt(url.searchParams.get("v") ?? "", 10);
+  const tab = url.searchParams.get("tab") ?? "";
+  const resume = /^([0-9a-f]{16})\.(\d{1,15})$/.exec(url.searchParams.get("resume") ?? "");
+  return {
+    transport,
+    cols,
+    rows,
+    proto: v >= 3 ? 3 : v === 2 ? 2 : 1,
+    tab: /^[0-9a-f]{16,64}$/.test(tab) ? tab : null,
+    resume: resume ? { gen: resume[1], seq: Number(resume[2]) } : null,
+    flow: { sent: 0, acked: null },
+    seat: null,
+  };
+}
+
+function connOpen(conn: Conn): void {
+  clients++;
+  const { transport } = conn.data;
+  if (conn.data.proto < 3) {
+    legacyClients++;
+    console.log(`[ws] page on protocol v${conn.data.proto} (current v3): reload the tab to upgrade it`);
+  }
+  const back = conn.data.tab ? seatsByTab.get(conn.data.tab) : undefined;
+  if (back?.proc && back.proto === conn.data.proto) {
+    const resumed = takeOver(back, conn);
+    console.log(
+      `[${transport}] tab back (${clients} active, ${conn.data.cols}x${conn.data.rows}): its herdr client taken over, ` +
+        (resumed ? "stream resumed" : "repainted"),
+    );
+    return;
+  }
+  const seat = newSeat(conn);
+  hello(conn, seat, null);
+  try {
+    seat.proc = startClient(seat);
+    console.log(
+      `[${transport}] client attached (${clients} active, ${conn.data.cols}x${conn.data.rows}` +
+        `${conn.data.proto < 3 ? `, legacy v${conn.data.proto}` : ""})`,
+    );
+  } catch (err) {
+    console.error(`[${transport}] spawn failed:`, err);
+    seat.conn = null;
+    endSeat(seat);
+    try {
+      conn.send(JSON.stringify({ t: "exit", code: -1 }));
+    } catch {}
+    conn.close(1000, "herdr failed to start");
+  }
+}
+
+function connMessage(conn: Conn, msg: string | Uint8Array): void {
+  const seat = conn.data.seat;
+  const proc = seat?.proc;
+  if (!seat || !proc?.terminal) return;
+  if (typeof msg === "string") {
+    try {
+      const ctl = JSON.parse(msg);
+      if (ctl?.t === "resize") {
+        seat.cols = clamp(+ctl.cols || 80, 20, 500);
+        seat.rows = clamp(+ctl.rows || 24, 10, 200);
+        seat.screen?.resize(seat.cols, seat.rows);
+        proc.terminal.resize(seat.cols, seat.rows);
+      } else if (ctl?.t === "metrics") {
+        /* herdr asks the outer terminal for its cell size (XTWINOPS 16t) and places
+         * images in cells; without the real numbers its crop maths is off by pixels. */
+        seat.cellW = clamp(+ctl.cellW || 8, 1, 64);
+        seat.cellH = clamp(+ctl.cellH || 16, 1, 128);
+        if (+ctl.cols && +ctl.rows) {
+          seat.cols = clamp(+ctl.cols, 20, 500);
+          seat.rows = clamp(+ctl.rows, 10, 200);
+        }
+      } else if (ctl?.t === "ack" && Number.isFinite(+ctl.n)) {
+        /* what the page's terminal has parsed of this socket's terminal bytes; the first
+         * ack (0, on open) switches flow control on */
+        conn.data.flow.acked = Math.max(conn.data.flow.acked ?? 0, +ctl.n);
+        checkFlow(conn);
+      } else if (ctl?.t === "miss" && Number.isFinite(+ctl.id)) {
+        /* The page evicted those pixels: forget the id so the next transmit ships the
+         * bytes again instead of a `ref` to a bitmap that no longer exists. */
+        seat.ks?.forget(+ctl.id);
+      }
+    } catch {} /* invalid control frames are ignored */
+    return;
+  }
+  proc.terminal.write(msg);
+}
+
+function connClose(conn: Conn): void {
+  clients = Math.max(0, clients - 1);
+  if (conn.data.proto < 3) legacyClients = Math.max(0, legacyClients - 1);
+  const seat = conn.data.seat;
+  const { transport } = conn.data;
+  conn.data.seat = null;
+  /* no seat: another page with this tab id took it over */
+  if (seat?.conn === conn) {
+    seat.conn = null;
+    if (park(seat)) {
+      console.log(`[${transport}] client detached (${clients} active); herdr client kept ${LINGER_MS / 1000}s for its tab`);
+      return;
+    }
+    endSeat(seat);
+  }
+  console.log(`[${transport}] client detached (${clients} active)`);
+}
+
+const HTTP_NO_STORE = { "cache-control": "no-store" };
+const HTTP_OCTETS = { ...HTTP_NO_STORE, "content-type": "application/octet-stream" };
+
+function httpStatus(status: number, headers: Record<string, string> = HTTP_NO_STORE): Response {
+  return new Response(null, { status, headers });
+}
+
+function httpGone(sid: string): Response {
+  const closed = httpClosed.get(sid);
+  if (closed && closed.expires > Date.now()) {
+    return httpStatus(410, {
+      ...HTTP_NO_STORE,
+      "x-herdr-close-code": String(closed.code),
+      "x-herdr-close-reason": encodeURIComponent(closed.reason),
+    });
+  }
+  return httpStatus(410);
+}
+
+function httpCursor(url: URL, name: string): number {
+  const raw = url.searchParams.get(name) ?? "";
+  return /^\d+$/.test(raw) ? Number(raw) : NaN;
+}
+
+async function httpSend(req: Request, conn: HttpConn, sid: string, from: number): Promise<Response> {
+  if (!Number.isSafeInteger(from)) return httpStatus(400);
+  if (Number(req.headers.get("content-length")) > HTTP_BATCH_BYTES) return httpStatus(413);
+  const body = req.body?.getReader();
+  if (!body) {
+    const status = conn.receive(from, new Uint8Array(0));
+    return status === 410 ? httpGone(sid) : httpStatus(status);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await body.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > HTTP_BATCH_BYTES) {
+        void body.cancel().catch(() => {});
+        return httpStatus(413);
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return httpStatus(400);
+  } finally {
+    body.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let off = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, off);
+    off += chunk.byteLength;
+  }
+  const status = conn.receive(from, bytes);
+  return status === 410 ? httpGone(sid) : httpStatus(status);
+}
+
+async function handleHttp(req: Request, url: URL, srv: Bun.Server<ConnData>): Promise<Response> {
+  if (!HTTP_TRANSPORT) return httpStatus(404);
+  if (foreignOrigin(req, url) || !authed(req, url).ok) return httpStatus(403);
+
+  if (url.pathname === "/h/open" && req.method === "POST") {
+    if (url.searchParams.get("v") !== "3") return httpStatus(400);
+    if (clients >= MAX_CLIENTS) return httpStatus(429);
+    const sid = randomBytes(16).toString("hex");
+    const conn = createHttpConn({
+      data: parseConnParams(url, "http"),
+      hold: HTTP_HOLD_MS,
+      onMessage: connMessage,
+      onBackpressure: () => { sendBackpressure++; },
+      onClose(conn, code, reason) {
+        if (httpClosed.size >= MAX_HTTP_CLOSED) {
+          const oldest = httpClosed.keys().next().value;
+          if (oldest !== undefined) httpClosed.delete(oldest);
+        }
+        httpClosed.set(sid, { code, reason, expires: Date.now() + HTTP_CLOSED_TTL_MS });
+        httpClients--;
+        connClose(conn);
+      },
+      onDelete: () => httpSessions.delete(sid),
+    });
+    httpSessions.set(sid, conn);
+    httpClients++;
+    connOpen(conn);
+    return Response.json({ sid, hold: HTTP_HOLD_MS }, { headers: HTTP_NO_STORE });
+  }
+
+  const sid = url.searchParams.get("sid") ?? "";
+  const conn = httpSessions.get(sid);
+  if (url.pathname === "/h/close" && req.method === "POST") {
+    conn?.close();
+    return httpStatus(204);
+  }
+  if (url.pathname === "/h/poll" && req.method === "GET") {
+    if (!conn) return httpGone(sid);
+    // Bun's default 10 s HTTP timeout is shorter than the usual hold.
+    srv.timeout(req, Math.ceil(HTTP_HOLD_MS / 1000) + 10);
+    const body = await conn.poll(httpCursor(url, "after"), req.signal);
+    if (body === 410) return httpGone(sid);
+    return body === 400 ? httpStatus(400) : new Response(body, { headers: HTTP_OCTETS });
+  }
+  if (url.pathname === "/h/send" && req.method === "POST") {
+    if (!conn) return httpGone(sid);
+    return httpSend(req, conn, sid, httpCursor(url, "from"));
+  }
+  return httpStatus(404);
+}
+
+const server = Bun.serve<ConnData>({
   hostname: HOST,
   port: PORT,
 
   fetch(req, srv) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith("/h/")) return handleHttp(req, url, srv);
 
     /* A page of another site can open a WebSocket to this port, or POST to it, from the user's
      * own browser: neither is bound by the same-origin policy, and with HERDR_WEB_AUTH=off
@@ -777,10 +1016,13 @@ const server = Bun.serve<WsData>({
         placeSent += s.apc.p + s.apc.T - s.placeDeduped;
       }
       let parked = 0;
-      for (const seat of seats) if (!seat.ws && seat.proc) parked++;
+      for (const seat of seats) if (!seat.conn && seat.proc) parked++;
       return Response.json({
         ok: true,
         clients,
+        httpClients,
+        httpTransport: HTTP_TRANSPORT,
+        instance: serverInstance,
         parked,
         legacyClients,
         sendDropped,
@@ -792,7 +1034,7 @@ const server = Bun.serve<WsData>({
         images: { cached, uniqueBytes, dupeBytesSaved, payloadBytes, payloadBytesTotal: endedPayloadBytes + payloadBytes },
         placements: { sent: placeSent, deduped: placeDeduped },
         encoded: images.stats(),
-      });
+      }, { headers: HTTP_NO_STORE });
     }
 
     const auth = authed(req, url);
@@ -800,27 +1042,11 @@ const server = Bun.serve<WsData>({
     if (url.pathname === "/ws") {
       if (!auth.ok) return new Response("forbidden", { status: 403 });
       if (clients >= MAX_CLIENTS) return new Response("too many clients", { status: 429 });
-      const cols = clamp(parseInt(url.searchParams.get("cols") ?? "80", 10) || 80, 20, 500);
-      const rows = clamp(parseInt(url.searchParams.get("rows") ?? "24", 10) || 24, 10, 200);
-      const v = parseInt(url.searchParams.get("v") ?? "", 10);
-      const tab = url.searchParams.get("tab") ?? "";
-      const resume = /^([0-9a-f]{16})\.(\d{1,15})$/.exec(url.searchParams.get("resume") ?? "");
-      if (
-        srv.upgrade(req, {
-          data: {
-            cols,
-            rows,
-            proto: v >= 3 ? 3 : v === 2 ? 2 : 1,
-            tab: /^[0-9a-f]{16,64}$/.test(tab) ? tab : null,
-            resume: resume ? { gen: resume[1], seq: Number(resume[2]) } : null,
-            flow: { sent: 0, acked: null },
-            seat: null,
-          },
-        })
-      ) {
-        return;
-      }
-      return new Response("upgrade failed", { status: 400 });
+      if (srv.upgrade(req, { data: parseConnParams(url) })) return;
+      return new Response("upgrade failed", {
+        status: 400,
+        headers: { ...HTTP_NO_STORE, "x-herdr-web-instance": serverInstance },
+      });
     }
 
     if (url.pathname === "/paste" && req.method === "POST") {
@@ -856,98 +1082,16 @@ const server = Bun.serve<WsData>({
     /* 32 MiB matches herdr's own per-transaction wire limit; closing on that limit is the
      * whole point — a dropped message would desync the grid silently (see sendFrame). */
     perMessageDeflate: true,
-    backpressureLimit: 32 * 1024 * 1024,
+    backpressureLimit: BACKPRESSURE_BYTES,
     closeOnBackpressureLimit: true,
-    maxPayloadLength: 1024 * 1024 /* inbound is keystrokes and control frames only */,
+    maxPayloadLength: HTTP_BATCH_BYTES /* inbound is keystrokes and control frames only */,
     idleTimeout: 120,
 
-    open(ws: Ws) {
-      clients++;
-      if (ws.data.proto < 3) {
-        legacyClients++;
-        console.log(`[ws] page on protocol v${ws.data.proto} (current v3): reload the tab to upgrade it`);
-      }
-      const back = ws.data.tab ? seatsByTab.get(ws.data.tab) : undefined;
-      if (back?.proc && back.proto === ws.data.proto) {
-        const resumed = takeOver(back, ws);
-        console.log(
-          `[ws] tab back (${clients} active, ${ws.data.cols}x${ws.data.rows}): its herdr client taken over, ` +
-            (resumed ? "stream resumed" : "repainted"),
-        );
-        return;
-      }
-      const seat = newSeat(ws);
-      hello(ws, seat, null);
-      try {
-        seat.proc = startClient(seat);
-        console.log(
-          `[ws] client attached (${clients} active, ${ws.data.cols}x${ws.data.rows}` +
-            `${ws.data.proto < 3 ? `, legacy v${ws.data.proto}` : ""})`,
-        );
-      } catch (err) {
-        console.error("[ws] spawn failed:", err);
-        seat.ws = null;
-        endSeat(seat);
-        try {
-          ws.send(JSON.stringify({ t: "exit", code: -1 }));
-        } catch {}
-        ws.close();
-      }
+    open(conn) {
+      connOpen(conn);
     },
-
-    message(ws: Ws, msg) {
-      const seat = ws.data.seat;
-      const proc = seat?.proc;
-      if (!seat || !proc?.terminal) return;
-      if (typeof msg === "string") {
-        try {
-          const ctl = JSON.parse(msg);
-          if (ctl?.t === "resize") {
-            seat.cols = clamp(+ctl.cols || 80, 20, 500);
-            seat.rows = clamp(+ctl.rows || 24, 10, 200);
-            seat.screen?.resize(seat.cols, seat.rows);
-            proc.terminal.resize(seat.cols, seat.rows);
-          } else if (ctl?.t === "metrics") {
-            /* herdr asks the outer terminal for its cell size (XTWINOPS 16t) and places
-             * images in cells; without the real numbers its crop maths is off by pixels. */
-            seat.cellW = clamp(+ctl.cellW || 8, 1, 64);
-            seat.cellH = clamp(+ctl.cellH || 16, 1, 128);
-            if (+ctl.cols && +ctl.rows) {
-              seat.cols = clamp(+ctl.cols, 20, 500);
-              seat.rows = clamp(+ctl.rows, 10, 200);
-            }
-          } else if (ctl?.t === "ack" && Number.isFinite(+ctl.n)) {
-            /* what the page's terminal has parsed of this socket's terminal bytes; the first
-             * ack (0, on open) switches flow control on */
-            ws.data.flow.acked = Math.max(ws.data.flow.acked ?? 0, +ctl.n);
-            checkFlow(ws);
-          } else if (ctl?.t === "miss" && Number.isFinite(+ctl.id)) {
-            /* The page evicted those pixels: forget the id so the next transmit ships the
-             * bytes again instead of a `ref` to a bitmap that no longer exists. */
-            seat.ks?.forget(+ctl.id);
-          }
-        } catch {} /* invalid control frames are ignored */
-        return;
-      }
-      proc.terminal.write(msg);
-    },
-
-    close(ws: Ws) {
-      clients = Math.max(0, clients - 1);
-      if (ws.data.proto < 3) legacyClients = Math.max(0, legacyClients - 1);
-      const seat = ws.data.seat;
-      ws.data.seat = null;
-      /* no seat: another page with this tab id took it over */
-      if (seat?.ws === ws) {
-        seat.ws = null;
-        if (park(seat)) {
-          console.log(`[ws] client detached (${clients} active); herdr client kept ${LINGER_MS / 1000}s for its tab`);
-          return;
-        }
-        endSeat(seat);
-      }
-      console.log(`[ws] client detached (${clients} active)`);
-    },
+    message: connMessage,
+    close: connClose,
   },
 });
 
