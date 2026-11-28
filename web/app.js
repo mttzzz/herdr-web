@@ -19,10 +19,13 @@
 
   const params = new URLSearchParams(location.search);
   const token = params.get("token") || "";
-  if (token) {
-    /* The server has planted the cookie by now; keep the address bar clean so the
-     * token doesn't leak via screenshots/history. WS reconnects use the JS copy. */
-    history.replaceState(null, "", location.pathname);
+  const mode = params.get("transport");
+  if (token || mode === "auto") {
+    /* The cookie covers reloads. Explicit auto resets the remembered choice once. */
+    const url = new URL(location.href);
+    url.searchParams.delete("token");
+    if (mode === "auto") url.searchParams.delete("transport");
+    history.replaceState(null, "", url);
   }
 
   /* ---------- terminal ---------- */
@@ -370,7 +373,7 @@
       } catch (err) {
         /* xterm throws once its write buffer passes 50 MB of unparsed input, and after
          * that the terminal is dead until reload — resync instead. */
-        console.error("[ws] terminal write failed, resyncing:", err);
+        console.error(`[${transport}] terminal write failed, resyncing:`, err);
         resync();
       }
       return;
@@ -381,7 +384,7 @@
     try {
       ops = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 5, jsonLen))).ops;
     } catch (err) {
-      console.error("[ws] bad image frame:", err);
+      console.error(`[${transport}] bad image frame:`, err);
       return;
     }
     kitty.applyOps(ops);
@@ -396,13 +399,65 @@
   let reconnectAt = 0;
   let reconnectTimer = 0;
   let closing = false;
+  let httpPageHidden = false;
 
-  function scheduleReconnect() {
+  const TRANSPORT_KEY = "herdr-web-transport";
+  const HTTP_REMEMBER_MS = 24 * 60 * 60 * 1000;
+  const WS_OPEN_TIMEOUTS = [5000, 10_000, 20_000];
+  const autoTransport = mode !== "http" && mode !== "ws";
+  let transport = mode === "http" ? "http" : "ws";
+  let wsTimeoutStep = 0;
+  let failedUpgrade = null;
+  let fallbackProbe = null;
+  let rememberFallback = false;
+  try {
+    if (mode === "auto") localStorage.removeItem(TRANSPORT_KEY);
+    if (autoTransport) {
+      const lastFallback = JSON.parse(localStorage.getItem(TRANSPORT_KEY))?.connectedAt;
+      const age = Date.now() - lastFallback;
+      if (Number.isFinite(lastFallback) && age >= 0 && age < HTTP_REMEMBER_MS) transport = "http";
+    }
+  } catch {}
+  window.__transport = transport;
+
+  async function checkUpgrade(url, timedOut) {
+    const probe = new AbortController();
+    fallbackProbe = probe;
+    const timer = setTimeout(() => probe.abort(), 5000);
+    overlayMsg.textContent = "checking connection — tap to retry now";
+    overlay.classList.add("show");
+    try {
+      const instance = await globalThis.HerdrHttpSocket.probe(url, probe.signal);
+      if (fallbackProbe !== probe) return;
+      const previous = failedUpgrade?.instance === instance ? failedUpgrade : null;
+      failedUpgrade = instance ? {
+        instance,
+        count: (previous?.count ?? 0) + 1,
+        timedOut: timedOut || previous?.timedOut,
+      } : null;
+      // Allow a slow handshake the longest timeout before trying HTTP.
+      if (failedUpgrade && failedUpgrade.count >= (failedUpgrade.timedOut ? WS_OPEN_TIMEOUTS.length : 2)) {
+        transport = window.__transport = "http";
+        rememberFallback = true;
+        console.info("[ws] switching to HTTP long polling after consecutive WebSocket failures");
+      }
+    } finally {
+      clearTimeout(timer);
+      if (fallbackProbe === probe) {
+        fallbackProbe = null;
+        scheduleReconnect();
+      }
+    }
+  }
+
+  function scheduleReconnect(notice = "") {
     if (reconnectTimer) return;
+    if (notice && reconnectAt === 0) reconnectAt = 1;
     const delay = RECONNECT_STEPS[Math.min(reconnectAt, RECONNECT_STEPS.length - 1)];
     reconnectAt++;
     if (delay > 0) {
-      overlayMsg.textContent = `reconnecting in ${Math.round(delay / 1000)}s — tap to retry now`;
+      const retry = `reconnecting in ${delay / 1000}s — tap to retry now`;
+      overlayMsg.textContent = notice ? `${notice} — ${retry}` : retry;
       overlay.classList.add("show");
     }
     reconnectTimer = setTimeout(() => {
@@ -424,32 +479,56 @@
   }
 
   function connect() {
+    if (httpPageHidden || ws) return;
     clearTimeout(reconnectTimer);
     reconnectTimer = 0;
     overlay.classList.remove("show");
     fit.fit();
     prefixPending = false; /* a freshly spawned herdr client starts outside prefix mode */
-    ws = new WebSocket(wsUrl());
-    ws.binaryType = "arraybuffer";
+    const useWs = transport === "ws";
+    const url = wsUrl();
+    const conn = ws = useWs ? new WebSocket(url) : new globalThis.HerdrHttpSocket(url);
+    conn.binaryType = "arraybuffer";
+    let opened = false;
+    let timedOut = false;
+    let exitNotice = "";
+    const openTimer = useWs && autoTransport ? setTimeout(() => {
+      if (ws !== conn || opened) return;
+      timedOut = true;
+      wsTimeoutStep = Math.min(wsTimeoutStep + 1, WS_OPEN_TIMEOUTS.length - 1);
+      conn.close();
+    }, WS_OPEN_TIMEOUTS[wsTimeoutStep]) : undefined;
     sock++;
     parsed = 0;
 
-    ws.onopen = () => {
+    conn.onopen = () => {
+      if (ws !== conn) return;
+      clearTimeout(openTimer);
+      opened = true;
+      if (useWs) {
+        wsTimeoutStep = 0;
+        failedUpgrade = null;
+      }
       sendMetrics();
       sendJson({ t: "ack", n: 0 }); /* this page tells what it parsed: flow control on */
     };
 
-    ws.onmessage = (ev) => {
+    conn.onmessage = (ev) => {
+      if (ws !== conn) return;
       if (typeof ev.data === "string") {
         try {
           const ctl = JSON.parse(ev.data);
           if (ctl && ctl.t === "exit") {
-            overlayMsg.textContent =
+            exitNotice =
               ctl.code === -1
-                ? "herdr failed to start — check server log, tap to retry"
-                : "detached — reconnecting";
+                ? "herdr failed to start — check server log"
+                : "detached";
           }
           if (ctl && ctl.t === "hello") {
+            if (!useWs && rememberFallback) {
+              rememberFallback = false;
+              try { localStorage.setItem(TRANSPORT_KEY, JSON.stringify({ connectedAt: Date.now() })); } catch {}
+            }
             if (typeof ctl.prefix === "string") prefixChord = parseChord(ctl.prefix);
             /* Not resumed: the whole screen follows, so the overlay state goes, or a stale image
              * would hang over the new grid. A server older than resume says nothing. */
@@ -471,18 +550,52 @@
       handleFrame(ev.data);
     };
 
-    ws.onclose = (ev) => {
+    conn.onclose = (ev) => {
+      clearTimeout(openTimer);
+      if (ws !== conn || closing) return;
       ws = null;
-      if (closing) return;
       if (ev.code === CLOSE_TAKEN_OVER) {
         setTabId(newTabId());
         stream = null;
       }
-      scheduleReconnect();
+      if (!useWs && ev.code === 1011) stream = null; /* a failed message handler needs a fresh screen */
+      if (useWs && autoTransport && !opened) {
+        void checkUpgrade(url, timedOut);
+        return;
+      }
+      if (!useWs && autoTransport && (rememberFallback || ev.status === 404)) {
+        transport = window.__transport = "ws";
+        wsTimeoutStep = 0;
+        failedUpgrade = null;
+        rememberFallback = false;
+        try { localStorage.removeItem(TRANSPORT_KEY); } catch {}
+      }
+      if (ev.reason === "herdr failed to start") exitNotice = "herdr failed to start — check server log";
+      else if (ev.reason === "detached") exitNotice = "detached";
+      scheduleReconnect(exitNotice);
     };
   }
 
+  window.addEventListener("pagehide", () => {
+    if (transport !== "http") return;
+    httpPageHidden = true;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
+    ws?.close();
+    ws = null;
+  });
+
+  window.addEventListener("pageshow", () => {
+    if (!httpPageHidden) return;
+    httpPageHidden = false;
+    connect();
+  });
+
   overlay.addEventListener("click", () => {
+    if (fallbackProbe) {
+      fallbackProbe.abort();
+      fallbackProbe = null;
+    }
     reconnectAt = 0;
     clearTimeout(reconnectTimer);
     reconnectTimer = 0;

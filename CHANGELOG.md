@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- **HTTP long polling.** v3 pages can use `?transport=http` or fall back automatically when WebSocket fails and the server is reachable over HTTP. The fallback is remembered for 24 hours and supports the same terminal, images, tab takeover and resume.
 - **Watchdog.** herdr starts the server once and does not supervise it, so a server killed by an out-of-memory killer stayed down until herdr restarted. The new `watchdog` action (`web-ctl.sh watchdog`) starts it again when its PID file is there and `/health` does not answer within 10 seconds, killing a hung one first; a server stopped with `stop` is left alone. `systemd/herdr-web-watchdog.{service,timer}` run it every minute through herdr on Linux; see *Supervision* in the README.
 
 ## 1.0.0 — 2026-10-07

@@ -32,7 +32,7 @@ The mirror has three parts:
 | browser tab                                                    |
 |   xterm.js (WebGL), image canvas, input bar, touch controls    |
 +----------------------------------------------------------------+
-      ^ |  WebSocket: terminal frames, image operations, keystrokes
+      ^ |  /ws or HTTP long polling (/h/*): frames, ops, keystrokes
       | v  HTTP: /img/<hash> pixels, /paste uploads
 +----------------------------------------------------------------+
 | herdr-web server (Bun), one "seat" per tab                     |
@@ -57,7 +57,21 @@ There is no bundler and no build step. `bun install` fetches xterm.js and its ad
 
 ## One tab, one herdr client
 
-The page opens `/ws?cols=…&rows=…&v=3&tab=…` (see [Wire protocol](#wire-protocol-and-versions)). For a new tab the server calls `Bun.spawn([herdr, "--session", name], { terminal })`, which gives the client a native PTY — the reason Bun 1.3.5 or newer is required. The client runs in a clean environment: every `HERDR_*` variable is removed (herdr refuses to start a client inside a herdr-launched process), `TERM=xterm-256color` and `COLORTERM=truecolor` are set, and the working directory is `$HOME`.
+The page opens `/ws?cols=…&rows=…&v=3&tab=…` or posts the same query to `/h/open` (see [Wire protocol](#wire-protocol-and-versions)). For a new tab the server calls `Bun.spawn([herdr, "--session", name], { terminal })`, which gives the client a native PTY — the reason Bun 1.3.5 or newer is required. The client runs in a clean environment: every `HERDR_*` variable is removed (herdr refuses to start a client inside a herdr-launched process), `TERM=xterm-256color` and `COLORTERM=truecolor` are set, and the working directory is `$HOME`.
+
+## HTTP transport
+
+The current page tries WebSocket first. It reads `/health` and makes an ordinary `GET /ws` after a handshake fails or times out. A qualifying probe reports HTTP transport enabled and gets the server's marked 400 response after authentication and the client limit check. The page tries HTTP after two consecutive qualifying failures against the same server process, or three when the sequence includes a timeout. Each timeout increases the next handshake's allowance from 5 to 10 to 20 seconds. The probes establish server availability and capacity. The HTTP connection itself determines whether fallback works.
+
+The browser remembers the choice for 24 hours after it receives `hello` over HTTP. Auto mode returns to WebSocket if the fallback attempt fails before `hello` or if `/h/open` returns 404. Use `?transport=http` or `?transport=ws` to force a choice. The page consumes `?transport=auto` on load to clear the remembered fallback once.
+
+Both transports attach to the same kind of seat. The tab ID can take over a seat across transports, and resume, snapshots, flow control and image operations share the same handlers. The HTTP session ID is a random 128-bit value. Each request still needs the token or cookie and passes the Origin check.
+
+When the page closes or navigates away, it sends a best-effort `/h/close` request that the browser can finish after unloading. This releases the connection slot and lets the seat linger for reconnect. Returning to a cached page through browser history opens a new HTTP session.
+
+HTTP batches are complete, uncompressed responses. Each record is `u8 kind | u32le length | payload`. Kind `0x00` carries the binary message, `0x01` carries UTF-8 text, and the final downlink record `0x02` carries a little-endian `u16` close code followed by a UTF-8 reason. The server retains records until the next poll acknowledges them with `after`. The browser retries a send with its original `from` and body, so the server can skip records already applied. These cursors belong to the HTTP session. The seat's frame numbers track resume across connections.
+
+On direct HTTP/1.1, tabs share the browser's per-origin connection pool, commonly six connections. Each pending poll occupies one connection. Multiple tabs can delay sends, image fetches and uploads. A front end serving HTTP/2 or HTTP/3 multiplexes those requests.
 
 Per tab the server keeps one record, a *seat*: the client process, its size, the Kitty parser state, a buffer of recent frames and the headless screen. Ending a seat kills the client, which for herdr is a clean detach — the session and the other clients are untouched. If the client exits on its own, the page reconnects and gets a new one.
 
@@ -205,9 +219,9 @@ Nothing here needs clipboard tooling on the server, so it behaves the same on Li
 ## Authentication and cross-site requests
 
 - **Token.** On first start the server generates a random token (a UUID without dashes) and writes it to the token file with mode `600`. Candidates are compared in constant time, through SHA-256 digests. `HERDR_WEB_AUTH=off` skips all of this.
-- **Query first, cookie after.** A request with `?token=…` is checked against the token, and the first page load is answered with a `herdr_web_token` cookie (HttpOnly, SameSite=Strict, one year). The page then removes the token from the address bar; its WebSocket and upload requests carry the token it was opened with, and after a reload the cookie takes over.
-- **What needs it.** The page and its scripts, fonts and icons, `/ws`, `/paste` and `/img/<hash>`. `/health` does not: it is the liveness probe the control script uses, and it returns counters only. An unknown path answers 403 without a token and 404 with one.
-- **Cross-site requests.** Browsers do not apply the same-origin policy to WebSocket connections, and let a page send simple POSTs to other sites, so a page on some other site could try to reach the mirror from your own browser. `/ws` and `/paste` therefore answer 403 to any request whose `Origin` names a different host than the request's `Host` (an unparsable `Origin`, such as `null`, counts as different). The mirror's own page is same-origin, and native clients send no `Origin`. Together with the token that makes two independent barriers; with `HERDR_WEB_AUTH=off` it is the only one besides network reachability. A reverse proxy in front of the mirror has to pass the original `Host` header through.
+- **Query first, cookie after.** A request with `?token=…` is checked against the token, and the first page load is answered with a `herdr_web_token` cookie (HttpOnly, SameSite=Strict, one year). The page then removes the token from the address bar. WebSocket, HTTP transport and upload requests carry the token the page was opened with, and after a reload the cookie takes over.
+- **What needs it.** The page and its scripts, fonts and icons, `/ws`, `/h/*`, `/paste` and `/img/<hash>`. The control script uses `/health` as a public liveness probe. It returns counters, the HTTP transport flag and an opaque process ID for matching the WebSocket probe.
+- **Cross-site requests.** Browsers allow cross-site WebSocket connections and simple POSTs. The server returns 403 from `/ws`, `/paste`, and enabled `/h/*` routes when the request's `Origin` names a different host or cannot be parsed. Disabled `/h/*` routes return 404 before the token and Origin checks. Native clients may omit `Origin`. A reverse proxy has to pass the original `Host` header through.
 
 ## Wire protocol and versions
 
@@ -219,11 +233,15 @@ Nothing here needs clipboard tooling on the server, so it behaves the same on Li
 | server → page | binary, tag `0x01` | A little-endian `u32` length, then `{"ops":[…]}`. |
 | server → page | text (JSON) | `hello` (`prefix`, `gen`, `seq`, `resumed`, `missed`), first on every socket; `snapshot` (`seq`, `frames`), announcing the two frames that make up a snapshot; `exit` (`code`). |
 | HTTP | `GET /ws` | WebSocket upgrade. Query: `cols`, `rows`, `v`, `tab`, `resume`, and `token` when the page was opened with one. |
+| HTTP | `POST /h/open` | Same query as `/ws`, with `v=3` required. Returns `{sid,hold}`. |
+| HTTP | `GET /h/poll?sid=…&after=N` | Returns records after the last confirmed record `N` (0 initially). Waits up to `hold` if empty. |
+| HTTP | `POST /h/send?sid=…&from=K` | Sends records starting at number `K` (0 initially). Returns 204, or 409 for a gap. |
+| HTTP | `POST /h/close?sid=…` | Closes the session. Repeated requests return 204. |
 | HTTP | `GET /img/<hash>` | The PNG an `img` operation names. |
 | HTTP | `POST /paste?name=…` | An upload; answers `{"ok":true,"path":"…"}`. |
-| HTTP | `GET /health` | Counters; the only route that needs no token. |
+| HTTP | `GET /health` | Counters and HTTP transport capability. Public. |
 
-The page announces its protocol with `v=` on the WebSocket URL. A tab that is still running an older bundle — left open across an update, or served from a stale cache — keeps what it was built for:
+The page announces its protocol with `v=`. Older bundles keep using their WebSocket protocols:
 
 | `v` | Page | What the server sends |
 |---|---|---|
@@ -246,18 +264,23 @@ Reloading the tab upgrades it. `/health` counts pages on an older protocol as `l
 | Pixels the page holds | 96 MB, page-side backstop 192 MB | Decoded size, width × height × 4. |
 | PNG store | 128 MB | |
 | Upload | 25 MB per file, newest 40 kept | |
-| WebSocket backpressure | 32 MiB | Past it the server closes the socket. |
-| Inbound message | 1 MiB | Keystrokes and control frames only. |
+| Connection backlog | 32 MiB | The server closes connections that exceed this limit. HTTP counts unconfirmed records. |
+| Inbound WS message or HTTP send body | 1 MiB | Keystrokes and control frames only. |
+| HTTP transport | enabled | `HERDR_WEB_HTTP_TRANSPORT=off` makes `/h/*` return 404. |
+| HTTP poll hold | 25 s | `HERDR_WEB_HTTP_HOLD_MS`, in milliseconds. |
+| HTTP poll batch | about 1 MiB | At least one whole record when data is available. |
+| HTTP poll idle | 15 s | With an unconfirmed batch, the server also allows the poll request timeout (`hold + 10 s`) for the body to arrive. |
+| HTTP close record retention | up to 10 s | The session is removed on confirmation or timeout. A 410 can carry the close code and reason for up to 60 s after closure. |
 | Reconnect backoff | 0, 0.5, 1, 2, 4, 8 s | |
 
 ## Observability
 
-`GET /health` needs no token and returns only counters: `clients`, `parked` (lingering seats), `legacyClients`, `snapshots`, `sendDropped`, `sendBackpressure`, `sent.{termBytes,opsBytes}`, `images.{cached,uniqueBytes,dupeBytesSaved,payloadBytes,payloadBytesTotal}`, `placements.{sent,deduped}` and `encoded.{entries,bytes,pending,encoded,failed,evicted}` (the shared PNG store). It is the cheapest way to tell a steady text stream from a re-transmitted image: watch `sent.termBytes` against `sent.opsBytes`.
+`GET /health` reports `clients` for both transports, `httpClients` for active HTTP sessions, and `parked` for lingering seats. `sendBackpressure` counts WebSocket backpressure reports and HTTP sends that hit the unconfirmed backlog limit. Other counters include `legacyClients`, `snapshots`, `sendDropped`, `sent.{termBytes,opsBytes}`, `images.{cached,uniqueBytes,dupeBytesSaved,payloadBytes,payloadBytesTotal}`, `placements.{sent,deduped}` and `encoded.{entries,bytes,pending,encoded,failed,evicted}` (the shared PNG store). In the browser console, `window.__transport` shows the selected transport.
 
 `server.log` has one line per attach, detach and tab return, for example:
 
 ```
-[ws] client attached (2 active, 120x40)
+[http] client attached (2 active, 120x40)
 [ws] client detached (1 active); herdr client kept 15s for its tab
 [ws] tab back (2 active, 120x40): its herdr client taken over, stream resumed
 ```
@@ -267,12 +290,14 @@ Reloading the tab upgrades it. `/health` counts pages on an older protocol as `l
 | Path | What is in it |
 |---|---|
 | `server/server.ts` | HTTP and WebSocket server; seats (the herdr clients); auth; resume; flow control; uploads; `/health`. |
+| `server/http-transport.ts` | Long-poll sessions, record framing, replay and send deduplication. |
 | `server/kitty-stream.ts` | Kitty graphics parser: APC → operations, pixel hashing and deduplication, the page's memory budget, terminal-mode tracking. |
 | `server/image-store.ts` | The shared PNG store behind `/img/<hash>`, and the worker-thread encoder. |
 | `server/png.ts`, `server/png-worker.ts` | The PNG encoder and its worker entry point. |
 | `server/screen.ts` | The headless terminal that keeps each tab's screen, and its snapshots. |
 | `web/index.html` | Markup and styles: terminal, toolbar, input bar, reconnect overlay. |
-| `web/app.js` | The page: terminal setup, reconnect and resume, flow-control acks, touch gestures, keyboard handling, input bar, toolbar. |
+| `web/app.js` | Terminal setup, transport selection, reconnect and resume, flow-control acks, touch gestures, keyboard handling, input bar, toolbar. |
+| `web/http-socket.js` | WebSocket-shaped browser adapter for HTTP long polling. |
 | `web/kitty-view.js` | The image canvas. |
 | `web/fonts/`, `web/icons/` | The bundled font (with its OFL license), the favicon and the home-screen icon. |
 | `scripts/web-ctl.sh` | The entry point behind every plugin action. |
