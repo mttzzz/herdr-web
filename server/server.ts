@@ -21,11 +21,13 @@
 
 import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createImageStore, workerEncoder } from "./image-store.ts";
 import { createKittyStream, type KittyStream, type Op } from "./kitty-stream.ts";
 import { createScreen, type Screen } from "./screen.ts";
 import { encodePng } from "./png.ts";
+import { contentDisposition, listDir, parseRoots, resolveFile, startDir } from "./files.ts";
 
 /* ---------- version gate ---------- */
 
@@ -64,6 +66,8 @@ const TOKEN_FILE = process.env.HERDR_WEB_TOKEN_FILE ?? join(STATE_DIR, "token");
 const AUTH_OFF = (process.env.HERDR_WEB_AUTH ?? "token").toLowerCase() === "off";
 /* Captured before the child-env filter strips HERDR_*. */
 const HERDR_BIN = process.env.HERDR_BIN_PATH ?? "herdr";
+/* What the page's file browser may reach (`:`-separated); `off` turns downloads off. */
+const DOWNLOAD_ROOTS = parseRoots(process.env.HERDR_WEB_DOWNLOAD_ROOTS, homedir(), (m) => console.log(`herdr-web: ${m}`));
 
 /* ---------- herdr keybinding prefix ---------- */
 
@@ -744,12 +748,56 @@ function foreignOrigin(req: Request, url: URL): boolean {
   }
 }
 
+/* ---------- file download (browse the herdr machine, save a file locally) ---------- */
+
+const FILES_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+
+function filesError(status: number, error: string): Response {
+  /* HEAD answers carry no body: the page reads the reason from the header */
+  return Response.json({ error }, { status, headers: { ...FILES_HEADERS, "x-herdr-web-error": error } });
+}
+
+/** GET|HEAD /files/list?path= and GET|HEAD /download?path=. Off → 404 before anything else;
+ * same Origin and token checks as /paste. */
+async function handleFiles(req: Request, url: URL, srv: Bun.Server<WsData>): Promise<Response> {
+  if (!DOWNLOAD_ROOTS) return filesError(404, "not found");
+  if (foreignOrigin(req, url)) return filesError(403, "forbidden");
+  if (!authed(req, url).ok) return filesError(403, "forbidden");
+  if (req.method !== "GET" && req.method !== "HEAD") return filesError(405, "method not allowed");
+  const roots = DOWNLOAD_ROOTS;
+  const path = url.searchParams.get("path");
+
+  if (url.pathname === "/files/list") {
+    /* HEAD: "is the feature on and am I let in" — the page asks once to show its button */
+    if (req.method === "HEAD") return new Response(null, { headers: FILES_HEADERS });
+    const selectFile = path !== null && url.searchParams.get("select") === "1";
+    const r = await listDir(roots, path ?? (await startDir(roots, HERDR_BIN, SESSION)), selectFile);
+    if (!r.ok) return filesError(r.status, r.error);
+    return Response.json(r.listing, { headers: FILES_HEADERS });
+  }
+
+  const r = await resolveFile(roots, path);
+  if (!r.ok) return filesError(r.status, r.error);
+  const headers = {
+    ...FILES_HEADERS,
+    "content-type": "application/octet-stream",
+    "content-disposition": contentDisposition(r.name),
+    "content-length": String(r.st.size),
+  };
+  if (req.method === "HEAD") return new Response(null, { headers });
+  /* Let slow clients finish streaming the file. */
+  srv.timeout(req, 0);
+  return new Response(Bun.file(r.real), { headers });
+}
+
 const server = Bun.serve<WsData>({
   hostname: HOST,
   port: PORT,
 
   fetch(req, srv) {
     const url = new URL(req.url);
+
+    if (url.pathname === "/files/list" || url.pathname === "/download") return handleFiles(req, url, srv);
 
     /* A page of another site can open a WebSocket to this port, or POST to it, from the user's
      * own browser: neither is bound by the same-origin policy, and with HERDR_WEB_AUTH=off
@@ -954,6 +1002,9 @@ const server = Bun.serve<WsData>({
 console.log(
   `herdr-web listening on http://${server.hostname}:${server.port} ` +
     `(session=${SESSION || "default"}, max_clients=${MAX_CLIENTS}, herdr=${HERDR_BIN})`,
+);
+console.log(
+  DOWNLOAD_ROOTS ? `herdr-web: downloads from ${DOWNLOAD_ROOTS.join(":")}` : "herdr-web: downloads off",
 );
 if (AUTH_OFF) {
   console.log(
