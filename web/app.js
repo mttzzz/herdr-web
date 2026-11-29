@@ -731,7 +731,7 @@
   document.addEventListener(
     "paste",
     (e) => {
-      if (e.target === ibox) return; /* the box has its own handler */
+      if (e.target === ibox || e.target === dlPath) return; /* boxes paste natively */
       const items = e.clipboardData ? [...e.clipboardData.items] : [];
       const images = items.filter((it) => it.kind === "file" && it.type.startsWith("image/"));
       if (!images.length) return; /* plain text: xterm's own paste path */
@@ -741,6 +741,241 @@
     },
     true,
   );
+
+  /* ---------- file download (browse the herdr machine, save locally) ----------
+   * GET /files/list returns one folder level; GET /download sends a file as an attachment.
+   * The browser opens at the focused pane's working directory; the path bar takes any absolute
+   * path (a file's path opens its folder with the file selected). Nothing here touches the
+   * terminal connection.
+   */
+
+  const dl = document.getElementById("dl");
+  const dlBox = document.getElementById("dl-box");
+  const dlBtn = document.getElementById("dl-btn");
+  const dlPath = document.getElementById("dl-path");
+  const dlList = document.getElementById("dl-list");
+  const dlMsg = document.getElementById("dl-msg");
+  const dlUp = document.getElementById("dl-up");
+  const DL_BATCH = 300;
+  const DL_ICON = { dir: "\uf07b", file: "\uf15b", other: "\uf128", denied: "\uf05e" };
+  let dlCurrent = null;
+  let dlRequest = null;
+  const dlMore = new WeakMap();
+  const dlObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) dlMore.get(entry.target)?.();
+    }
+  }, { root: dlList, rootMargin: "200px" });
+
+  /* Downloads ride the cookie only: a token in the link would sit in the browser's download
+   * history. The HEAD check before each download goes the same way, so it fails first. */
+  function filesUrl(endpoint, path, select = false) {
+    const q = new URLSearchParams();
+    if (path !== null && path !== undefined) q.set("path", path);
+    if (select) q.set("select", "1");
+    if (token && endpoint === "/files/list") q.set("token", token);
+    const s = q.toString();
+    return s ? `${endpoint}?${s}` : endpoint;
+  }
+
+  const errorOf = (res) => {
+    const message = res.headers.get("x-herdr-web-error");
+    return message === "forbidden" ? "Not authorized. Reopen the page with your token link." : message || `HTTP ${res.status}`;
+  };
+
+  async function fetchListing(path, select, signal) {
+    const res = await fetch(filesUrl("/files/list", path, select), { cache: "no-store", signal });
+    if (!res.ok) throw new Error(errorOf(res));
+    return res.json();
+  }
+
+  function fmtSize(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    return `${(n / 1024 ** 3).toFixed(2)} GB`;
+  }
+  function fmtTime(ms) {
+    const d = new Date(ms);
+    const p = (x) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  const joinPath = (dir, name) => (dir === "/" ? "" : dir) + "/" + name;
+
+  function setDlMsg(text, isError = false) {
+    dlMsg.textContent = text;
+    dlMsg.classList.toggle("err", isError);
+  }
+
+  function rowFor(dir, entry) {
+    const actionable = entry.type === "dir" || entry.type === "file";
+    const row = document.createElement(actionable ? "button" : "div");
+    row.className = `dl-row ${entry.type}`;
+    row.dataset.path = joinPath(dir, entry.name);
+    row.dataset.type = entry.type;
+    const icon = document.createElement("span");
+    icon.className = "dl-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = DL_ICON[entry.type];
+    const name = document.createElement("span");
+    name.className = "dl-name";
+    name.textContent = entry.name;
+    name.title = entry.type === "denied" ? "outside the download roots or not readable" : entry.name;
+    const size = document.createElement("span");
+    size.className = "dl-size";
+    size.textContent = entry.type === "file" ? fmtSize(entry.size) : "";
+    const time = document.createElement("span");
+    time.className = "dl-time";
+    time.textContent = entry.mtime ? fmtTime(entry.mtime) : "";
+    row.append(icon, name, size, time);
+    return row;
+  }
+
+  /* A folder's rows go in a batch at a time: a 10k-entry folder arrives complete, but the
+   * DOM only grows as you scroll to its end. */
+  function renderEntries(dir, entries, select) {
+    let i = 0;
+    let sentinel = null;
+    const at = select === undefined ? -1 : entries.findIndex((entry) => entry.name === select);
+    function more() {
+      const frag = document.createDocumentFragment();
+      const end = Math.min(entries.length, i + DL_BATCH);
+      let selectedRow;
+      for (; i < end; i++) {
+        const row = rowFor(dir, entries[i]);
+        if (i === at) selectedRow = row;
+        frag.append(row);
+      }
+      if (sentinel) {
+        dlObserver.unobserve(sentinel);
+        dlMore.delete(sentinel);
+        sentinel.remove();
+        sentinel = null;
+      }
+      dlList.append(frag);
+      if (selectedRow) {
+        selectedRow.classList.add("sel");
+        selectedRow.scrollIntoView({ block: "center" });
+      }
+      if (i <= at) {
+        const last = dlList.lastElementChild;
+        requestAnimationFrame(() => {
+          if (last.isConnected) more();
+        });
+      } else if (i < entries.length) {
+        sentinel = document.createElement("div");
+        sentinel.className = "dl-note dl-more";
+        sentinel.textContent = `… ${entries.length - i} more`;
+        dlList.append(sentinel);
+        dlMore.set(sentinel, more);
+        dlObserver.observe(sentinel);
+      }
+    }
+    more();
+  }
+
+  function clearListing() {
+    const marker = dlList.querySelector(".dl-more");
+    if (marker) {
+      dlObserver.unobserve(marker);
+      dlMore.delete(marker);
+    }
+    dlList.replaceChildren();
+  }
+
+  async function dlLoad(path, select = false) {
+    dlRequest?.abort();
+    const request = new AbortController();
+    dlRequest = request;
+    setDlMsg("loading…");
+    try {
+      const listing = await fetchListing(path, select, request.signal);
+      if (request.signal.aborted) return;
+      dlCurrent = listing;
+      dlPath.value = listing.path;
+      dlUp.disabled = !listing.parent;
+      if (dlList.contains(document.activeElement)) dlList.focus();
+      clearListing();
+      dlList.scrollTop = 0;
+      renderEntries(listing.path, listing.entries, listing.select);
+      setDlMsg(listing.entries.length ? "" : "empty folder");
+    } catch (err) {
+      if (request.signal.aborted) return;
+      if (select && dlPath.value === path) dlPath.value = dlCurrent?.path ?? "";
+      setDlMsg(err.message, true);
+    }
+  }
+
+  async function downloadFile(path) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    /* Checked first: a refused download would otherwise navigate to a bare error page. */
+    try {
+      const res = await fetch(filesUrl("/download", path), { method: "HEAD", cache: "no-store" });
+      if (!res.ok) throw new Error(errorOf(res));
+    } catch (err) {
+      setDlMsg(`${name}: ${err.message}`, true);
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = filesUrl("/download", path);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setDlMsg(`downloading ${name}`);
+  }
+
+  function openDl() {
+    dl.hidden = false;
+    dlBox.focus();
+    dlLoad(null); /* the focused pane's working directory */
+  }
+  function closeDl() {
+    dlRequest?.abort();
+    clearListing();
+    dlCurrent = null;
+    dlPath.value = "";
+    dlUp.disabled = true;
+    dl.hidden = true;
+    term.focus();
+  }
+
+  dlList.addEventListener("click", (e) => {
+    const row = e.target.closest(".dl-row");
+    if (!row) return;
+    if (row.dataset.type === "dir") {
+      dlLoad(row.dataset.path);
+    } else if (row.dataset.type === "file") {
+      dlList.querySelector(".dl-row.sel")?.classList.remove("sel");
+      row.classList.add("sel");
+      downloadFile(row.dataset.path);
+    }
+  });
+  dlBtn.addEventListener("click", openDl);
+  document.getElementById("dl-close").addEventListener("click", closeDl);
+  document.getElementById("dl-refresh").addEventListener("click", () => dlLoad(dlCurrent?.path ?? null));
+  dlUp.addEventListener("click", () => dlCurrent?.parent && dlLoad(dlCurrent.parent));
+  dl.addEventListener("click", (e) => {
+    if (e.target === dl) closeDl(); /* the backdrop */
+  });
+  dl.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeDl();
+    }
+  });
+  dlPath.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    e.preventDefault();
+    dlLoad(dlPath.value, true);
+  });
+
+  /* The button shows only when the server has downloads on (HERDR_WEB_DOWNLOAD_ROOTS). */
+  fetch(filesUrl("/files/list"), { method: "HEAD", cache: "no-store" })
+    .then((res) => {
+      if (res.ok) dlBtn.hidden = false;
+    })
+    .catch(() => {});
 
   /* ---------- resize ---------- */
 
@@ -802,6 +1037,6 @@
   ]).finally(() => {
     fit.fit();
     connect();
-    term.focus();
+    if (dl.hidden) term.focus();
   });
 })();
