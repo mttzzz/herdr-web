@@ -268,6 +268,7 @@ herdr plugin link "$PWD"
 - `bun run start` runs the server by hand. Bun reads a `.env` in the repository root, so put overrides there (the plugin itself reads its `.env` from the config directory). By default a hand-started server shares the plugin's state directory; set `HERDR_WEB_STATE_DIR` to keep a development instance apart, and `HERDR_WEB_PORT` to run it next to the plugin's.
 - Files in `web/` are served from disk on every request, so a page reload picks up an edit; changes in `server/` need a server restart.
 - Layout: `server/` (WebSocket and HTTP server, Kitty graphics parser, PNG store, headless screen), `web/` (page, image canvas, fonts, icons), `scripts/web-ctl.sh` (the entry point behind every action), `herdr-plugin.toml` (manifest). A map of the source files is at the end of [docs/how-it-works.md](docs/how-it-works.md#source-map).
+- Rules for contributors and coding agents (checks, testing in a browser, keyboard pitfalls, past decisions) are in [AGENTS.md](AGENTS.md); releases, decisions and incidents, one line each, in [docs/journal.md](docs/journal.md).
 
 ## License
 

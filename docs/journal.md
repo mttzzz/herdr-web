@@ -1,0 +1,16 @@
+# Journal
+
+One line per event: releases, decisions, incidents; newest last. What changed for users is in [CHANGELOG.md](../CHANGELOG.md).
+
+- 2026-08-04 — Proof of concept: one real herdr client per browser tab in a Bun PTY, shown by xterm.js over a WebSocket; input bar with uploads pasted as one absolute path each, copy-on-select, touch scrolling; xterm.js 5.5 → 6.0.
+- 2026-08-04 — ghostty-web 0.4.0 and wterm 0.3.2 tried as replacements for xterm.js and rejected: neither reports the mouse (details in [AGENTS.md](../AGENTS.md#decisions)).
+- 2026-08-08 — Long press = right-click on touch screens.
+- 2026-08-11 — herdr commands resolved by physical key: shortcuts work with non-Latin keyboard layouts.
+- 2026-08-13 — Links printed in panes are clickable.
+- 2026-08-23 — Kitty graphics from panes drawn over the terminal grid.
+- 2026-09-16 — Images become operations: a Kitty parser on the server, one canvas on the page. `HERDR_WEB_AUTH=off` for networks you control.
+- 2026-10-01 — Pixels outlive the herdr image id that showed them, so a returning image costs a reference instead of a re-send; new pixels travel as PNG, not raw RGBA.
+- 2026-10-06 — Protocol v3: pixels fetched over HTTP by content hash, PNG encoded on a worker thread. A tab keeps its herdr client across reloads and dropped sockets (resume, snapshots, flow control). Workaround for the glyph-atlas bug of `@xterm/addon-webgl` 0.19.0.
+- 2026-10-07 — Streaming SVG figures no longer blink: one batch of image operations per herdr frame. 1.0.0, the first public release; the history before it is not public.
+- 2026-11-22 — An out-of-memory killer ended the server, and it stayed down for almost four hours: herdr does not supervise what a plugin's startup hook leaves running. Added the `watchdog` action and a systemd timer.
+- 2026-12-13 — Rules for contributors and coding agents collected in AGENTS.md; this journal started.
