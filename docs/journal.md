@@ -14,3 +14,4 @@ One line per event: releases, decisions, incidents; newest last. What changed fo
 - 2026-10-07 — Streaming SVG figures no longer blink: one batch of image operations per herdr frame. 1.0.0, the first public release; the history before it is not public.
 - 2026-11-22 — An out-of-memory killer ended the server, and it stayed down for almost four hours: herdr does not supervise what a plugin's startup hook leaves running. Added the `watchdog` action and a systemd timer.
 - 2026-12-13 — Rules for contributors and coding agents collected in AGENTS.md; this journal started.
+- 2026-12-21 — Bun 1.5.0: CI pinned to it (was `latest`); `bun lint`, `bun fmt` and `bun check` join `bun test`, configured in bunfig.toml and tsconfig.json; `@types/bun` is the one dev dependency and the build step leaves it out (`--production`). The runtime minimum stays Bun 1.3.5.

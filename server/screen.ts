@@ -64,7 +64,14 @@ export function createScreen(cols: number, rows: number): Screen {
           break;
         case ESC:
           if (b === 0x5b /* [ */) state = CSI;
-          else if (b === 0x5d /* ] */ || b === 0x50 /* P */ || b === 0x58 /* X */ || b === 0x5e /* ^ */ || b === 0x5f /* _ */) state = STR;
+          else if (
+            b === 0x5d /* ] */ ||
+            b === 0x50 /* P */ ||
+            b === 0x58 /* X */ ||
+            b === 0x5e /* ^ */ ||
+            b === 0x5f /* _ */
+          )
+            state = STR;
           else if (b < 0x20 || b > 0x2f) state = GROUND; /* past the intermediates: the final byte */
           break;
         case CSI:

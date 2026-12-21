@@ -120,9 +120,7 @@ function collect(query, ready, whileOpen = async () => {}, timeoutMs = 8000) {
 const tagged = (fs) => fs.some((f) => f[0] === 0x01) && fs.some((f) => f[0] === 0x00);
 
 function terminalText(frames) {
-  return Buffer.concat(frames.filter((f) => f[0] === 0x00).map((f) => Buffer.from(f.subarray(1)))).toString(
-    "latin1",
-  );
+  return Buffer.concat(frames.filter((f) => f[0] === 0x00).map((f) => Buffer.from(f.subarray(1)))).toString("latin1");
 }
 
 function opsOf(frame) {
@@ -236,7 +234,8 @@ function openSocket(query) {
     async until(pred, timeoutMs = 8000) {
       const end = Date.now() + timeoutMs;
       while (!pred()) {
-        if (Date.now() > end) throw new Error(`timeout; text so far: ${JSON.stringify(terminalText(frames).slice(-200))}`);
+        if (Date.now() > end)
+          throw new Error(`timeout; text so far: ${JSON.stringify(terminalText(frames).slice(-200))}`);
         await Bun.sleep(10);
       }
     },
@@ -399,7 +398,11 @@ function opens(headers) {
 test("a page of another site can neither open the terminal nor upload a file", async () => {
   const foreign = { Origin: "http://attacker.example" };
   expect(await opens(foreign)).toBe(false);
-  const upload = await fetch(`http://127.0.0.1:${PORT}/paste?name=a.txt`, { method: "POST", headers: foreign, body: "x" });
+  const upload = await fetch(`http://127.0.0.1:${PORT}/paste?name=a.txt`, {
+    method: "POST",
+    headers: foreign,
+    body: "x",
+  });
   expect(upload.status).toBe(403);
 });
 

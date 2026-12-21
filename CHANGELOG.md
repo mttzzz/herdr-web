@@ -8,6 +8,11 @@ All notable changes to this project are documented in this file. The format foll
 
 - **Watchdog.** herdr starts the server once and does not supervise it, so a server killed by an out-of-memory killer stayed down until herdr restarted. The new `watchdog` action (`web-ctl.sh watchdog`) starts it again when its PID file is there and `/health` does not answer within 10 seconds, killing a hung one first; a server stopped with `stop` is left alone. `systemd/herdr-web-watchdog.{service,timer}` run it every minute through herdr on Linux; see *Supervision* in the README.
 
+### Changed
+
+- The plugin's build step installs the runtime dependencies only (`bun install --production`).
+- Development: Bun's built-in `bun lint`, `bun fmt` and `bun check` (Bun 1.5) check the code next to `bun test`, and CI runs all four on Bun 1.5.0.
+
 ## 1.0.0 — 2026-10-07
 
 First public release.

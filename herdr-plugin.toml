@@ -9,8 +9,9 @@ platforms = ["linux", "macos"]
 # herdr action, a keybinding, or a plain shell. Herdr injects HERDR_BIN_PATH,
 # HERDR_PLUGIN_STATE_DIR, HERDR_PLUGIN_CONFIG_DIR and HERDR_PLUGIN_CONTEXT_JSON.
 
+# Runtime dependencies only: the one dev dependency, @types/bun, is for `bun check`.
 [[build]]
-command = ["bun", "install", "--frozen-lockfile"]
+command = ["bun", "install", "--frozen-lockfile", "--production"]
 
 [[startup]]
 command = ["bash", "scripts/web-ctl.sh", "start"]

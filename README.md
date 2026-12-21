@@ -26,7 +26,7 @@ herdr-web is a [herdr](https://herdr.dev) plugin. It serves a web page that runs
 ## Requirements
 
 - **herdr** 0.7.5 or newer. Pane images need **0.9.2 or newer** (tested on 0.9.3).
-- **[Bun](https://bun.sh)** 1.3.5 or newer on your `PATH`. It runs the server (native PTY support), and the install step runs `bun install`.
+- **[Bun](https://bun.sh)** 1.3.5 or newer on your `PATH` (tested on 1.5.0). It runs the server (native PTY support), and the install step runs `bun install`.
 - **Linux or macOS** with `bash` and `curl`. On Windows, run herdr and the plugin inside WSL2.
 - A current browser, desktop or mobile.
 
@@ -261,10 +261,14 @@ The architecture, the wire protocol and the reasoning behind these choices are i
 ```bash
 bun install
 bun run test      # bun test server web
+bun lint          # lint, type-aware rules included
+bun fmt           # format; bun fmt --check only lists what it would change
+bun check         # type check server/
 herdr plugin link "$PWD"
 ```
 
-- The tests replace the herdr client with a small script, so they need no running herdr and never touch your session. CI runs them on Linux and macOS for pushes to `main` and for pull requests.
+- The tests replace the herdr client with a small script, so they need no running herdr and never touch your session.
+- Development needs Bun 1.5 or newer: the linter, the formatter and the type checker are built into it. `bunfig.toml` configures `bun lint` and `bun fmt`, `tsconfig.json` configures `bun check`, and the one dev dependency, `@types/bun`, gives them Bun's types. CI runs all four on Bun 1.5.0, on Linux and macOS, for pushes to `main` and for pull requests.
 - `bun run start` runs the server by hand. Bun reads a `.env` in the repository root, so put overrides there (the plugin itself reads its `.env` from the config directory). By default a hand-started server shares the plugin's state directory; set `HERDR_WEB_STATE_DIR` to keep a development instance apart, and `HERDR_WEB_PORT` to run it next to the plugin's.
 - Files in `web/` are served from disk on every request, so a page reload picks up an edit; changes in `server/` need a server restart.
 - Layout: `server/` (WebSocket and HTTP server, Kitty graphics parser, PNG store, headless screen), `web/` (page, image canvas, fonts, icons), `scripts/web-ctl.sh` (the entry point behind every action), `herdr-plugin.toml` (manifest). A map of the source files is at the end of [docs/how-it-works.md](docs/how-it-works.md#source-map).

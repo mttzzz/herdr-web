@@ -49,7 +49,16 @@
 
     /* `decoded` counts bitmaps that became drawable; with `pending` (still fetching or decoding)
      * it lets a probe tell "the image is on the canvas" from "the image was announced" */
-    const stats = { images: 0, bytes: 0, placements: 0, misses: 0, decodeErrors: 0, overBudget: 0, frames: 0, decoded: 0 };
+    const stats = {
+      images: 0,
+      bytes: 0,
+      placements: 0,
+      misses: 0,
+      decodeErrors: 0,
+      overBudget: 0,
+      frames: 0,
+      decoded: 0,
+    };
 
     let canvas = null;
     let ctx = null;
@@ -120,7 +129,14 @@
     function addImage(op) {
       alias.delete(op.id);
       release(op.id);
-      const entry = { bitmap: null, w: op.w, h: op.h, bytes: (op.w || 1) * (op.h || 1) * 4, lastUsed: performance.now(), ids: new Set([op.id]) };
+      const entry = {
+        bitmap: null,
+        w: op.w,
+        h: op.h,
+        bytes: (op.w || 1) * (op.h || 1) * 4,
+        lastUsed: performance.now(),
+        ids: new Set([op.id]),
+      };
       store.set(op.id, entry);
       stats.images = store.size;
       stats.bytes += entry.bytes;

@@ -42,7 +42,9 @@ beforeAll(async () => {
   globalThis.requestAnimationFrame = (cb) => callbacks.push(cb);
   globalThis.fetch = async (url) => ({ ok: true, blob: async () => ({ url }) });
   globalThis.createImageBitmap = (blob) =>
-    new Promise((resolve) => decoding.set(blob.url, () => resolve({ url: blob.url, width: 8, height: 32, close() {} })));
+    new Promise((resolve) =>
+      decoding.set(blob.url, () => resolve({ url: blob.url, width: 8, height: 32, close() {} })),
+    );
   await import("./kitty-view.js");
 });
 
@@ -84,7 +86,18 @@ const ref = (id, key) => ({ t: "ref", id, src: key });
 const del = (id) => ({ t: "del", scope: "img", id });
 /** herdr places a figure one row at a time, each row a slice of the image */
 const rows = (id, top = 3) =>
-  [0, 1].map((y) => ({ t: "place", id, pid: y + 1, col: 2, row: top + y, cols: 4, rows: 1, z: 0, crop: [0, y * 16, 8, 16], off: [0, 0] }));
+  [0, 1].map((y) => ({
+    t: "place",
+    id,
+    pid: y + 1,
+    col: 2,
+    row: top + y,
+    cols: 4,
+    rows: 1,
+    z: 0,
+    crop: [0, y * 16, 8, 16],
+    off: [0, 0],
+  }));
 
 async function shown(kv) {
   kv.applyOps([img(-1, "a"), ref(1, -1), ...rows(1)]);

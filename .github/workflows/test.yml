@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - run: bun lint
+      - run: bun fmt --check
+      - run: bun check
       - run: bun run test

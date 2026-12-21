@@ -372,7 +372,11 @@ describe("kitty-stream frames", () => {
     const { ks } = stream();
     feed(ks, transmit("a=t,f=32,s=8,v=8,i=1,q=2", rgba(8, 8, 1)) + "\x1b[3;1H\x1b_Ga=p,i=1,p=1,c=4,r=2,q=2\x1b\\");
     const frame =
-      "\x1b[?2026h" + del(1) + transmit("a=t,f=32,s=8,v=8,i=2,q=2", rgba(8, 8, 2), 16) + "\x1b[3;1H\x1b_Ga=p,i=2,p=1,c=4,r=2,q=2\x1b\\" + "\x1b[?2026l";
+      "\x1b[?2026h" +
+      del(1) +
+      transmit("a=t,f=32,s=8,v=8,i=2,q=2", rgba(8, 8, 2), 16) +
+      "\x1b[3;1H\x1b_Ga=p,i=2,p=1,c=4,r=2,q=2\x1b\\" +
+      "\x1b[?2026l";
     const bytes = Buffer.from(frame, "latin1");
     const reads = [];
     /* 7-byte reads cut both CSIs and every APC */
@@ -386,7 +390,9 @@ describe("kitty-stream frames", () => {
 
   test("ops before a frame and of a frame closed in the same read leave at once; the next, still open, waits", () => {
     const { ks } = stream();
-    const first = ks.push(Buffer.from(del(5) + "\x1b[?2026h" + del(6) + "\x1b[?2026l" + "\x1b[?2026h" + del(7), "latin1"));
+    const first = ks.push(
+      Buffer.from(del(5) + "\x1b[?2026h" + del(6) + "\x1b[?2026l" + "\x1b[?2026h" + del(7), "latin1"),
+    );
     expect(first.ops.map((o) => o.id)).toEqual([5, 6]);
     expect(ks.push(Buffer.from("\x1b[?2026l", "latin1")).ops.map((o) => o.id)).toEqual([7]);
   });
@@ -442,7 +448,12 @@ describe("kitty-stream snapshot for a page that takes over", () => {
     feed(ks, place);
     feed(ks, "\x1b[9;2H\x1b_Ga=p,i=1,p=2,c=8,r=4,q=2\x1b\\");
     feed(ks, "\x1b_Ga=d,d=i,i=1,p=2,q=2\x1b\\");
-    expect(ks.snapshot().ops.filter((o) => o.t === "place").map((o) => o.pid)).toEqual([1]);
+    expect(
+      ks
+        .snapshot()
+        .ops.filter((o) => o.t === "place")
+        .map((o) => o.pid),
+    ).toEqual([1]);
     expect(feed(ks, place).ops).toEqual([]);
   });
 });

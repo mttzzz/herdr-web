@@ -10,7 +10,9 @@ Rules for anyone changing this repository, coding agents included. What herdr-we
 
 ## Checks
 
-- `bun run test` (`bun test server web`). The tests replace the herdr client with a stub script, so they need no herdr and never touch a session. CI runs them on Linux and macOS.
+- `bun lint`, `bun fmt --check`, `bun check` and `bun run test` (`bun test server web`), green before every commit; CI runs the same four on Bun 1.5.0, on Linux and macOS. They are Bun's own tools (Bun 1.5): `bunfig.toml` configures the linter (type-aware rules, no warnings allowed) and the formatter, `tsconfig.json` the type checker.
+- The tests replace the herdr client with a stub script, so they need no herdr and never touch a session.
+- No `package.json` script named `lint`, `fmt`, `check` or `compile`: `bun <name>` would run the script instead of the built-in command.
 - A wire-protocol change updates `server/protocol.test.js` and the protocol table in docs/how-it-works.md, and keeps older pages working: a tab left open across an update still runs its old bundle ([versions](docs/how-it-works.md#wire-protocol-and-versions)).
 
 ## Running the mirror while you work

@@ -139,17 +139,38 @@ const STATIC: Record<string, { path: string; type: string }> = {
   "/": { path: join(ROOT, "web/index.html"), type: "text/html; charset=utf-8" },
   "/app.js": { path: join(ROOT, "web/app.js"), type: "text/javascript" },
   "/kitty-view.js": { path: join(ROOT, "web/kitty-view.js"), type: "text/javascript" },
-  "/fonts/JetBrainsMonoNFM-Regular.woff2": { path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Regular.woff2"), type: "font/woff2" },
-  "/fonts/JetBrainsMonoNFM-Bold.woff2": { path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Bold.woff2"), type: "font/woff2" },
+  "/fonts/JetBrainsMonoNFM-Regular.woff2": {
+    path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Regular.woff2"),
+    type: "font/woff2",
+  },
+  "/fonts/JetBrainsMonoNFM-Bold.woff2": {
+    path: join(ROOT, "web/fonts/JetBrainsMonoNFM-Bold.woff2"),
+    type: "font/woff2",
+  },
   "/icons/favicon.png": { path: join(ROOT, "web/icons/favicon.png"), type: "image/png" },
   "/icons/apple-touch-icon.png": { path: join(ROOT, "web/icons/apple-touch-icon.png"), type: "image/png" },
   "/vendor/xterm.js": { path: join(ROOT, "node_modules/@xterm/xterm/lib/xterm.js"), type: "text/javascript" },
   "/vendor/xterm.css": { path: join(ROOT, "node_modules/@xterm/xterm/css/xterm.css"), type: "text/css" },
-  "/vendor/addon-fit.js": { path: join(ROOT, "node_modules/@xterm/addon-fit/lib/addon-fit.js"), type: "text/javascript" },
-  "/vendor/addon-webgl.js": { path: join(ROOT, "node_modules/@xterm/addon-webgl/lib/addon-webgl.js"), type: "text/javascript" },
-  "/vendor/addon-clipboard.js": { path: join(ROOT, "node_modules/@xterm/addon-clipboard/lib/addon-clipboard.js"), type: "text/javascript" },
-  "/vendor/addon-unicode11.js": { path: join(ROOT, "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"), type: "text/javascript" },
-  "/vendor/addon-web-links.js": { path: join(ROOT, "node_modules/@xterm/addon-web-links/lib/addon-web-links.js"), type: "text/javascript" },
+  "/vendor/addon-fit.js": {
+    path: join(ROOT, "node_modules/@xterm/addon-fit/lib/addon-fit.js"),
+    type: "text/javascript",
+  },
+  "/vendor/addon-webgl.js": {
+    path: join(ROOT, "node_modules/@xterm/addon-webgl/lib/addon-webgl.js"),
+    type: "text/javascript",
+  },
+  "/vendor/addon-clipboard.js": {
+    path: join(ROOT, "node_modules/@xterm/addon-clipboard/lib/addon-clipboard.js"),
+    type: "text/javascript",
+  },
+  "/vendor/addon-unicode11.js": {
+    path: join(ROOT, "node_modules/@xterm/addon-unicode11/lib/addon-unicode11.js"),
+    type: "text/javascript",
+  },
+  "/vendor/addon-web-links.js": {
+    path: join(ROOT, "node_modules/@xterm/addon-web-links/lib/addon-web-links.js"),
+    type: "text/javascript",
+  },
 };
 
 /* ---------- file paste (browser clipboard / picker / drop -> file -> path) ---------- */
@@ -168,7 +189,9 @@ let pasteSeq = 0;
 
 function prunePastes(): void {
   try {
-    const names = readdirSync(PASTE_DIR).filter((n) => n.startsWith("paste-")).sort();
+    const names = readdirSync(PASTE_DIR)
+      .filter((n) => n.startsWith("paste-"))
+      .sort();
     for (const n of names.slice(0, Math.max(0, names.length - PASTE_KEEP))) {
       rmSync(join(PASTE_DIR, n), { force: true });
     }
@@ -185,7 +208,10 @@ function sanitizeName(raw: string | null): string | null {
     .replace(/[^\p{L}\p{N}._-]+/gu, "_")
     .replace(/^[._]+/, "")
     .slice(0, 48);
-  const ext = (dot > 0 ? base.slice(dot + 1) : "").replace(/[^A-Za-z0-9]+/g, "").slice(0, 10).toLowerCase();
+  const ext = (dot > 0 ? base.slice(dot + 1) : "")
+    .replace(/[^A-Za-z0-9]+/g, "")
+    .slice(0, 10)
+    .toLowerCase();
   if (!stem && !ext) return null;
   return (stem || "file") + (ext ? `.${ext}` : "");
 }
@@ -200,9 +226,7 @@ async function handlePaste(req: Request, url: URL): Promise<Response> {
   const imgExt = PASTE_EXT[type];
   /* Clipboard images get a stable ext from the MIME type; anything else keeps its
    * (sanitized) filename so the agent still sees "report.pdf", not "blob.bin". */
-  const suffix = imgExt && (!given || /^image\.\w+$/i.test(given))
-    ? `.${imgExt}`
-    : `-${given ?? "file.bin"}`;
+  const suffix = imgExt && (!given || /^image\.\w+$/i.test(given)) ? `.${imgExt}` : `-${given ?? "file.bin"}`;
 
   mkdirSync(PASTE_DIR, { recursive: true });
   const path = join(PASTE_DIR, `paste-${Date.now()}-${(pasteSeq++).toString(36)}${suffix}`);
@@ -789,7 +813,13 @@ const server = Bun.serve<WsData>({
         sent: { termBytes: sentTermBytes, opsBytes: sentOpsBytes },
         /* payloadBytes: what the seats alive now were sent; the total also counts ended ones,
          * so it only grows, across reloads and reconnects too */
-        images: { cached, uniqueBytes, dupeBytesSaved, payloadBytes, payloadBytesTotal: endedPayloadBytes + payloadBytes },
+        images: {
+          cached,
+          uniqueBytes,
+          dupeBytesSaved,
+          payloadBytes,
+          payloadBytesTotal: endedPayloadBytes + payloadBytes,
+        },
         placements: { sent: placeSent, deduped: placeDeduped },
         encoded: images.stats(),
       });
@@ -840,9 +870,7 @@ const server = Bun.serve<WsData>({
 
     const headers: Record<string, string> = {
       "content-type": entry.type,
-      "cache-control": /^\/(fonts|vendor|icons)\//.test(url.pathname)
-        ? "public, max-age=86400"
-        : "no-cache",
+      "cache-control": /^\/(fonts|vendor|icons)\//.test(url.pathname) ? "public, max-age=86400" : "no-cache",
     };
     /* Landing with ?token=... once plants the cookie; every later request rides it. */
     if (auth.viaQuery) {

@@ -1,0 +1,36 @@
+# Bun's built-in linter and formatter: `bun lint`, `bun fmt` (Bun 1.5). The type checker,
+# `bun check`, reads tsconfig.json.
+
+[lint]
+# Rules that need types, such as no-floating-promises, see what `bun check` sees.
+typeAware = true
+# A warning fails the run too, so that none pile up.
+maxWarnings = 0
+
+[lint.rules]
+# `catch {}` is how this code ignores what it can do nothing about: a socket that is already
+# closed, a process that is already gone, storage the browser blocks.
+"no-empty" = ["warn", { allowEmptyCatch = true }]
+# The page's control frames are untrusted JSON, read field by field through `+` and
+# Number.isFinite, and parseKeys fills an Object.create(null) map: that `any` is on purpose.
+"@typescript-eslint/no-unsafe-assignment" = "off"
+"@typescript-eslint/no-unsafe-member-access" = "off"
+
+# web/app.js runs after the <script> tags of web/index.html, which define these.
+[[lint.overrides]]
+files = ["web/app.js"]
+
+[lint.overrides.globals]
+Terminal = "readonly"
+FitAddon = "readonly"
+WebglAddon = "readonly"
+ClipboardAddon = "readonly"
+Unicode11Addon = "readonly"
+WebLinksAddon = "readonly"
+HerdrKittyView = "readonly"
+
+[fmt]
+printWidth = 120
+# Markdown and the page's markup stay as written: the formatter pads every Markdown table to
+# its widest cell and re-indents all of index.html.
+ignorePatterns = ["*.md", "*.html"]

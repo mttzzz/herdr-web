@@ -14,17 +14,14 @@ interface EncodeJob {
   channels: 3 | 4;
 }
 
-/* The worker global; typed by hand because bun-types is not a dependency of this repo. */
-const port = globalThis as unknown as {
-  onmessage: ((event: { data: EncodeJob }) => void) | null;
-  postMessage(message: unknown, transfer?: ArrayBuffer[]): void;
-};
+/* The worker's global scope, declared the way Bun's documentation does it. */
+declare var self: Worker;
 
-port.onmessage = ({ data }) => {
+self.onmessage = ({ data }: MessageEvent<EncodeJob>) => {
   try {
     const png = encodePng(new Uint8Array(data.px), data.w, data.h, data.channels);
-    port.postMessage({ id: data.id, png }, [png.buffer as ArrayBuffer]);
+    postMessage({ id: data.id, png }, [png.buffer as ArrayBuffer]);
   } catch (err) {
-    port.postMessage({ id: data.id, error: String(err) });
+    postMessage({ id: data.id, error: String(err) });
   }
 };

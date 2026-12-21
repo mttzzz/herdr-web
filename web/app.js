@@ -250,7 +250,9 @@
     webgl = new WebglAddon.WebglAddon();
     webgl.onContextLoss(() => {
       /* iPad Safari likes to drop GL contexts; fall back to the canvas renderer. */
-      try { webgl.dispose(); } catch {}
+      try {
+        webgl.dispose();
+      } catch {}
       webgl = null;
     });
     term.loadAddon(webgl);
@@ -445,9 +447,7 @@
           const ctl = JSON.parse(ev.data);
           if (ctl && ctl.t === "exit") {
             overlayMsg.textContent =
-              ctl.code === -1
-                ? "herdr failed to start — check server log, tap to retry"
-                : "detached — reconnecting";
+              ctl.code === -1 ? "herdr failed to start — check server log, tap to retry" : "detached — reconnecting";
           }
           if (ctl && ctl.t === "hello") {
             if (typeof ctl.prefix === "string") prefixChord = parseChord(ctl.prefix);
@@ -513,11 +513,27 @@
    */
 
   const US_BY_CODE = {
-    Digit1: ["1", "!"], Digit2: ["2", "@"], Digit3: ["3", "#"], Digit4: ["4", "$"], Digit5: ["5", "%"],
-    Digit6: ["6", "^"], Digit7: ["7", "&"], Digit8: ["8", "*"], Digit9: ["9", "("], Digit0: ["0", ")"],
-    Minus: ["-", "_"], Equal: ["=", "+"], BracketLeft: ["[", "{"], BracketRight: ["]", "}"],
-    Backslash: ["\\", "|"], Semicolon: [";", ":"], Quote: ["'", '"'], Backquote: ["`", "~"],
-    Comma: [",", "<"], Period: [".", ">"], Slash: ["/", "?"],
+    Digit1: ["1", "!"],
+    Digit2: ["2", "@"],
+    Digit3: ["3", "#"],
+    Digit4: ["4", "$"],
+    Digit5: ["5", "%"],
+    Digit6: ["6", "^"],
+    Digit7: ["7", "&"],
+    Digit8: ["8", "*"],
+    Digit9: ["9", "("],
+    Digit0: ["0", ")"],
+    Minus: ["-", "_"],
+    Equal: ["=", "+"],
+    BracketLeft: ["[", "{"],
+    BracketRight: ["]", "}"],
+    Backslash: ["\\", "|"],
+    Semicolon: [";", ":"],
+    Quote: ["'", '"'],
+    Backquote: ["`", "~"],
+    Comma: [",", "<"],
+    Period: [".", ">"],
+    Slash: ["/", "?"],
   };
   for (let c = 65; c <= 90; c++) {
     US_BY_CODE["Key" + String.fromCharCode(c)] = [String.fromCharCode(c + 32), String.fromCharCode(c)];
@@ -769,7 +785,16 @@
 
   /* ---------- toolbar ---------- */
 
-  const ESC_SEQS = { "\\x1b": "\x1b", "\\t": "\t", "\\x02": "\x02", "\\r": "\r", "\\x1b[A": "\x1b[A", "\\x1b[B": "\x1b[B", "\\x1b[C": "\x1b[C", "\\x1b[D": "\x1b[D" };
+  const ESC_SEQS = {
+    "\\x1b": "\x1b",
+    "\\t": "\t",
+    "\\x02": "\x02",
+    "\\r": "\r",
+    "\\x1b[A": "\x1b[A",
+    "\\x1b[B": "\x1b[B",
+    "\\x1b[C": "\x1b[C",
+    "\\x1b[D": "\x1b[D",
+  };
 
   for (const btn of document.querySelectorAll("#bar button[data-seq]")) {
     btn.addEventListener("pointerdown", (e) => {
@@ -781,15 +806,20 @@
     });
   }
 
-
   function bumpFont(delta) {
     fontSize = Math.min(24, Math.max(8, fontSize + delta));
     localStorage.setItem("herdr-web-font-size", String(fontSize));
     term.options.fontSize = fontSize;
     scheduleFit();
   }
-  document.getElementById("font-dec").addEventListener("pointerdown", (e) => { e.preventDefault(); bumpFont(-1); });
-  document.getElementById("font-inc").addEventListener("pointerdown", (e) => { e.preventDefault(); bumpFont(+1); });
+  document.getElementById("font-dec").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    bumpFont(-1);
+  });
+  document.getElementById("font-inc").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    bumpFont(+1);
+  });
 
   /* ---------- boot ---------- */
 

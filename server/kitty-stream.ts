@@ -570,7 +570,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
   function apply(keys: Keys, parts: string[]): void {
     const action = keys.a ?? "";
     if (action === "t" || action === "T" || action === "p" || action === "d" || action === "q") {
-      st.apc[action as "t" | "T" | "p" | "d" | "q"]++;
+      st.apc[action]++;
     } else st.apc.other++;
 
     if (action === "d") {
@@ -720,7 +720,8 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
         state = S_GROUND;
         if (fin === 0x48 /* H */ || fin === 0x66 /* f */) cup(csi);
         else if (fin === 0x74 /* t */) winops(csi);
-        else if ((fin === 0x68 /* h */ || fin === 0x6c /* l */) && csi.charCodeAt(0) === 0x3f /* ? */) decMode(csi, fin === 0x68);
+        else if ((fin === 0x68 || fin === 0x6c) /* h, l */ && csi.charCodeAt(0) === 0x3f /* ? */)
+          decMode(csi, fin === 0x68);
         else if (fin === 0x75 /* u */) keyboardFlags(csi);
         continue;
       }
