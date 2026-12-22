@@ -13,6 +13,11 @@ All notable changes to this project are documented in this file. The format foll
 - The plugin's build step installs the runtime dependencies only (`bun install --production`).
 - Development: Bun's built-in `bun lint`, `bun fmt` and `bun check` (Bun 1.5) check the code next to `bun test`, and CI runs all four on Bun 1.5.0.
 
+### Fixed
+
+- A tab that came back narrower (a reload, or a reconnect that needed the whole screen) showed every row of herdr broken in two, its last columns on a line of their own, and reloading again did not help: the server's copy of the screen kept the cells past the new right edge and sent them with every snapshot.
+- A page whose grid changed while its socket was connecting got herdr drawn at the old size.
+
 ## 1.0.0 — 2026-10-07
 
 First public release.

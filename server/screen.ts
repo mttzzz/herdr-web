@@ -39,12 +39,28 @@ const STR_ESC = 4;
 
 const ENC = new TextEncoder();
 
+/** The part of xterm.js's internals that cuts a row off (@xterm/headless is pinned to 6.0.0). A
+ * reset replaces the buffer, so it is looked up each time. */
+interface XtermInternals {
+  _core: {
+    buffers: {
+      alt: {
+        lines: { length: number; get(i: number): { resize(cols: number, fill: unknown): boolean } | undefined };
+        getNullCell(): unknown;
+      };
+    };
+  };
+}
+
 export function createScreen(cols: number, rows: number): Screen {
   const term = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = "11";
   const serializer = new SerializeAddon();
   term.loadAddon(serializer);
+  /* no public API reaches a row's cells past the grid's edge */
+  const internals = term as unknown as XtermInternals;
+  let disposed = false;
 
   let state = GROUND;
   /* continuation bytes the current UTF-8 character still needs */
@@ -97,7 +113,21 @@ export function createScreen(cols: number, rows: number): Screen {
       return state === GROUND && utf8Left === 0;
     },
     resize(c, r) {
-      if (c !== term.cols || r !== term.rows) term.resize(c, r);
+      /* after the bytes written so far: herdr drew those for the old grid, and parsed on the new
+       * one their rows would wrap */
+      term.write("", () => {
+        if (disposed || (c === term.cols && r === term.rows)) return;
+        const narrower = c < term.cols;
+        term.resize(c, r);
+        if (!narrower) return;
+        /* xterm.js cuts the rows off at a narrower edge only in a buffer that reflows, and the
+         * alternate screen, where herdr draws, does not. The serializer writes a row up to its own
+         * length, so a snapshot would put the cells past the edge on a line of their own under
+         * every row of the page. Cut them off, as a terminal of this width does. */
+        const alt = internals._core.buffers.alt;
+        const fill = alt.getNullCell();
+        for (let i = 0; i < alt.lines.length; i++) alt.lines.get(i)?.resize(c, fill);
+      });
     },
     snapshot() {
       return new Promise((resolve) =>
@@ -110,6 +140,7 @@ export function createScreen(cols: number, rows: number): Screen {
       );
     },
     dispose() {
+      disposed = true;
       term.dispose();
     },
   };

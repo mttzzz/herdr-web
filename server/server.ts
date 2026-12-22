@@ -675,13 +675,7 @@ function takeOver(seat: Seat, ws: Ws): boolean {
   seat.skipping = false;
   seat.snap = null;
   const proc = seat.proc;
-  const resized = ws.data.cols !== seat.cols || ws.data.rows !== seat.rows;
-  if (resized) {
-    seat.cols = ws.data.cols;
-    seat.rows = ws.data.rows;
-    seat.screen?.resize(seat.cols, seat.rows);
-    proc?.terminal?.resize(seat.cols, seat.rows); /* the kernel signals, herdr repaints */
-  }
+  const resized = resizeSeat(seat, ws.data.cols, ws.data.rows);
   const resume = ws.data.resume;
   const missed = resume?.gen === seat.gen ? keptFrom(seat, resume.seq) : null;
   hello(ws, seat, missed ? missed.length : null);
@@ -697,6 +691,18 @@ function takeOver(seat: Seat, ws: Ws): boolean {
     } catch {}
   }
   return false;
+}
+
+/** The grid the page shows is the herdr client's: the seat's record, the PTY and the headless
+ * screen change together, or a later check against the record skips a resize the PTY needed.
+ * False when nothing changed. */
+function resizeSeat(seat: Seat, cols: number, rows: number): boolean {
+  if (cols === seat.cols && rows === seat.rows) return false;
+  seat.cols = cols;
+  seat.rows = rows;
+  seat.screen?.resize(cols, rows);
+  seat.proc?.terminal?.resize(cols, rows); /* the kernel signals, herdr repaints */
+  return true;
 }
 
 /*
@@ -931,19 +937,15 @@ const server = Bun.serve<WsData>({
         try {
           const ctl = JSON.parse(msg);
           if (ctl?.t === "resize") {
-            seat.cols = clamp(+ctl.cols || 80, 20, 500);
-            seat.rows = clamp(+ctl.rows || 24, 10, 200);
-            seat.screen?.resize(seat.cols, seat.rows);
-            proc.terminal.resize(seat.cols, seat.rows);
+            resizeSeat(seat, clamp(+ctl.cols || 80, 20, 500), clamp(+ctl.rows || 24, 10, 200));
           } else if (ctl?.t === "metrics") {
             /* herdr asks the outer terminal for its cell size (XTWINOPS 16t) and places
              * images in cells; without the real numbers its crop maths is off by pixels. */
             seat.cellW = clamp(+ctl.cellW || 8, 1, 64);
             seat.cellH = clamp(+ctl.cellH || 16, 1, 128);
-            if (+ctl.cols && +ctl.rows) {
-              seat.cols = clamp(+ctl.cols, 20, 500);
-              seat.rows = clamp(+ctl.rows, 10, 200);
-            }
+            /* The grid it shows. A page that refit while its socket was connecting sent its resize
+             * into the void, and the URL still has the grid from before: this is the one to draw. */
+            if (+ctl.cols && +ctl.rows) resizeSeat(seat, clamp(+ctl.cols, 20, 500), clamp(+ctl.rows, 10, 200));
           } else if (ctl?.t === "ack" && Number.isFinite(+ctl.n)) {
             /* what the page's terminal has parsed of this socket's terminal bytes; the first
              * ack (0, on open) switches flow control on */

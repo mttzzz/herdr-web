@@ -63,7 +63,7 @@ Per tab the server keeps one record, a *seat*: the client process, its size, the
 
 ## Layout and shared state
 
-- **Per-client layout.** The page reports its grid (columns × rows, from the fit addon) and, separately, its cell size in CSS pixels. The PTY gets the grid size, so herdr renders every client at its own size: a desktop tab and a phone tab side by side both show correctly reflowed chrome (sidebar, tabs, status bar), and opening a phone-sized tab does not reflow or garble the desktop one. When the window or the visual viewport changes — the iOS keyboard opening, for instance — the page re-fits (debounced) and sends the new size; the kernel signals the client and herdr redraws. (Observed with herdr 0.7.5.)
+- **Per-client layout.** The page reports its grid (columns × rows, from the fit addon) and, separately, its cell size in CSS pixels. The PTY gets the grid size, so herdr renders every client at its own size: a desktop tab and a phone tab side by side both show correctly reflowed chrome (sidebar, tabs, status bar), and opening a phone-sized tab does not reflow or garble the desktop one. When the window or the visual viewport changes — the iOS keyboard opening, for instance — the page re-fits (debounced) and sends the new size; the kernel signals the client and herdr redraws. The grid in the page's cell-size report counts too: a page that re-fit while its socket was still connecting has no other way to say so. (Observed with herdr 0.7.5.)
 - **Shared session state.** Which workspace and tab are active, and overlays such as the `prefix ?` help, are session state in herdr, not per-client state: an overlay opened in one tab shows up in every client, and input from any tab lands in the same panes.
 - **Cell size matters for images.** herdr asks its outer terminal for the cell size (XTWINOPS 16t, and 14t for the pixel size of the screen) and places images in cells. The server answers those queries with the numbers the page reported; without them herdr's crop arithmetic is off by pixels.
 
@@ -85,6 +85,8 @@ For every seat that can be resumed, the server feeds the plain terminal stream (
 - a reset, the serialized cells and an absolute cursor position;
 - the terminal modes herdr switched on — mouse reporting, bracketed paste, the alternate screen, the Kitty keyboard flags. herdr sends them once, when its client starts, and a repaint does not repeat them, so the Kitty parser tracks them separately;
 - then the image state: `reset`, an `img` for every image still shown (with its `/img/<hash>` URL), a `ref` for every herdr image id and every placement on screen.
+
+The headless terminal follows the tab's grid in stream order: a resize applies after the bytes herdr wrote before it, which it drew for the old grid. When the grid gets narrower, its rows are cut off at the new edge, as in a terminal of that width. xterm.js keeps them whole on the alternate screen, where herdr draws, and a snapshot would put the cells past the edge on a line of their own under every row.
 
 A snapshot is exact only **at rest**: when no escape sequence or UTF-8 character is cut in half by a PTY read, and herdr is between frames. A sequence split across reads lives only in the parser, so a snapshot taken in the middle would lose it, and the bytes that finish it would land on the screen as text, leaving a few wrong cells. The server therefore retries after every PTY read until the stream is at rest.
 
@@ -214,7 +216,7 @@ Nothing here needs clipboard tooling on the server, so it behaves the same on Li
 | Direction | Kind | Content |
 |---|---|---|
 | page → server | binary | Raw input bytes, written to the PTY. |
-| page → server | text (JSON) | `resize` (`cols`, `rows`); `metrics` (cell size, grid, device pixel ratio); `ack` (`n`, bytes parsed); `miss` (`id` of pixels the page does not have). |
+| page → server | text (JSON) | `resize` (`cols`, `rows`); `metrics` (cell size, grid, device pixel ratio; a grid that differs resizes too); `ack` (`n`, bytes parsed); `miss` (`id` of pixels the page does not have). |
 | server → page | binary, tag `0x00` | Terminal bytes for xterm.js, Kitty commands already cut out. |
 | server → page | binary, tag `0x01` | A little-endian `u32` length, then `{"ops":[…]}`. |
 | server → page | text (JSON) | `hello` (`prefix`, `gen`, `seq`, `resumed`, `missed`), first on every socket; `snapshot` (`seq`, `frames`), announcing the two frames that make up a snapshot; `exit` (`code`). |

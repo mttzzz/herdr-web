@@ -28,7 +28,7 @@ beforeAll(async () => {
   writeFileSync(
     fake,
     `#!/bin/sh
-trap 'printf "repaint-%s;" $$' WINCH
+trap 'printf "repaint-%s;size-%s;" $$ "$(stty size | tr " " x)"' WINCH
 printf 'pid-%s;' $$
 printf 'hello-from-pane'
 printf '\\033[?1000h\\033[?2004h\\033[>7u'
@@ -287,6 +287,16 @@ test("a tab that comes back gets its running herdr client: the screen, modes and
   expect(ops).toContainEqual(expect.objectContaining({ t: "place", id: IMG_ID }));
   expect((await health()).parked).toBe(0);
   await back.close();
+});
+
+test("a page that refit while its socket was connecting gets herdr at the grid it reports", async () => {
+  /* its URL has the grid from before, and its resize went out before the socket was open: what
+   * it reports once open is the grid it shows */
+  const page = openSocket(v3("a7".repeat(16)));
+  await page.until(() => page.text().includes("tail-text"));
+  page.send({ t: "metrics", cellW: 8, cellH: 16, cols: 76, rows: 22, dpr: 1 });
+  await page.until(() => page.text().includes("size-22x76;"));
+  await page.close();
 });
 
 test("a tab that comes back too late gets a new herdr client", async () => {
