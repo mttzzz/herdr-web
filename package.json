@@ -13,7 +13,13 @@
   },
   "scripts": {
     "start": "bun server/server.ts",
-    "test": "bun test server web"
+    "fmt": "bun fmt --no-script",
+    "fmt:check": "bun fmt --no-script --check",
+    "lint": "bun lint --no-script --type-aware -f unix",
+    "lint:fix": "bun lint --no-script --fix --type-aware --type-check -f unix",
+    "typecheck": "bun check --no-script -p tsconfig.json && bun check --no-script -p web/tsconfig.json",
+    "test": "bun test server web",
+    "check": "bun run fmt:check && bun run lint && bun run typecheck && bun run test"
   },
   "dependencies": {
     "@xterm/addon-clipboard": "^0.2.0",

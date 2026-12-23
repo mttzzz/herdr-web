@@ -840,7 +840,7 @@
     const files = e.clipboardData ? [...e.clipboardData.files] : [];
     if (!files.length) return;
     e.preventDefault();
-    attachFiles(files);
+    void attachFiles(files);
   });
 
   document.getElementById("send-btn").addEventListener("pointerdown", (e) => {
@@ -852,7 +852,7 @@
     fileInput.click();
   });
   fileInput.addEventListener("change", () => {
-    attachFiles([...fileInput.files]);
+    void attachFiles([...fileInput.files]);
     fileInput.value = "";
   });
 
@@ -861,7 +861,7 @@
   document.addEventListener("drop", (e) => {
     e.preventDefault();
     const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
-    if (files.length) attachFiles(files);
+    if (files.length) void attachFiles(files);
   });
 
   /* Pasting an image while focus is in the terminal itself still works. */
@@ -874,7 +874,7 @@
       if (!images.length) return; /* plain text: xterm's own paste path */
       e.preventDefault();
       e.stopImmediatePropagation();
-      attachFiles(images.map((it) => it.getAsFile()));
+      void attachFiles(images.map((it) => it.getAsFile()));
     },
     true,
   );
@@ -1070,7 +1070,7 @@
   function openDl() {
     dl.hidden = false;
     dlBox.focus();
-    dlLoad(null); /* the focused pane's working directory */
+    void dlLoad(null); /* the focused pane's working directory */
   }
   function closeDl() {
     dlRequest?.abort();
@@ -1086,17 +1086,21 @@
     const row = e.target.closest(".dl-row");
     if (!row) return;
     if (row.dataset.type === "dir") {
-      dlLoad(row.dataset.path);
+      void dlLoad(row.dataset.path);
     } else if (row.dataset.type === "file") {
       dlList.querySelector(".dl-row.sel")?.classList.remove("sel");
       row.classList.add("sel");
-      downloadFile(row.dataset.path);
+      void downloadFile(row.dataset.path);
     }
   });
   dlBtn.addEventListener("click", openDl);
   document.getElementById("dl-close").addEventListener("click", closeDl);
-  document.getElementById("dl-refresh").addEventListener("click", () => dlLoad(dlCurrent?.path ?? null));
-  dlUp.addEventListener("click", () => dlCurrent?.parent && dlLoad(dlCurrent.parent));
+  document.getElementById("dl-refresh").addEventListener("click", () => {
+    void dlLoad(dlCurrent?.path ?? null);
+  });
+  dlUp.addEventListener("click", () => {
+    if (dlCurrent?.parent) void dlLoad(dlCurrent.parent);
+  });
   dl.addEventListener("click", (e) => {
     if (e.target === dl) closeDl(); /* the backdrop */
   });
@@ -1109,7 +1113,7 @@
   dlPath.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.isComposing) return;
     e.preventDefault();
-    dlLoad(dlPath.value, true);
+    void dlLoad(dlPath.value, true);
   });
 
   /* The button shows only when the server has downloads on (HERDR_WEB_DOWNLOAD_ROOTS). */
@@ -1187,7 +1191,7 @@
   /* Fit with the real font metrics: connect only after the woff2 faces are usable,
    * otherwise the first fit() measures a fallback font and the grid is wrong. */
   const faces = [`400 ${fontSize}px "JetBrainsMono Nerd Web"`, `700 ${fontSize}px "JetBrainsMono Nerd Web"`];
-  Promise.race([
+  void Promise.race([
     Promise.all(faces.map((f) => document.fonts.load(f))),
     new Promise((r) => setTimeout(r, 3000)),
   ]).finally(() => {

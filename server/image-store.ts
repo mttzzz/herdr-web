@@ -10,7 +10,7 @@
  * the URL names the content, the browser's HTTP cache keeps it across reloads and reconnects.
  */
 
-import type { ImgFmt } from "./kitty-stream.ts";
+import type { ImgFmt } from "./ops.ts";
 
 export type Encoder = (px: Uint8Array, w: number, h: number, channels: 3 | 4) => Promise<Uint8Array>;
 

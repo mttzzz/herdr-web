@@ -1,4 +1,5 @@
 {
+  // The server and every test, on Bun. The page has its own project: web/tsconfig.json.
   "compilerOptions": {
     "lib": ["ESNext"],
     "target": "ESNext",
@@ -12,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["server/**/*.ts"]
+  "include": ["server/**/*.ts", "web/*.test.ts", "web/globals.d.ts"]
 }

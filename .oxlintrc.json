@@ -1,0 +1,26 @@
+{
+  "extends": ["./oxlint.base.json", "./oxlint.program.json"],
+  "options": { "reportUnusedDisableDirectives": "error" },
+  "env": { "browser": true, "node": true, "es2025": true },
+  "ignorePatterns": ["node_modules", ".tmp", ".lane", "**/*.md"],
+  "overrides": [
+    {
+      // The names of the page's debug handles, and of the private xterm.js fields it reads
+      // because the terminal has no public API for the size of a cell.
+      "files": ["web/app.js", "web/globals.d.ts"],
+      "rules": {
+        "no-underscore-dangle": [
+          "error",
+          { "allow": ["__term", "__kittyView", "__webgl", "__transport", "_core", "_renderService"] }
+        ]
+      }
+    },
+    {
+      // HerdrHttpSocket has the on* half of the WebSocket API and no addEventListener: a handler
+      // that throws has to reach it (it closes with 1011 and the page resyncs), and an
+      // EventTarget swallows that. The page drives both kinds of socket through the same lines.
+      "files": ["web/app.js", "web/http-socket.test.ts"],
+      "rules": { "unicorn/prefer-add-event-listener": "off" }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  // The page: classic scripts the browser runs as they are, typed in JSDoc. No Bun here.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "moduleDetection": "auto",
+    "allowJs": true,
+    "checkJs": true,
+    "types": []
+  },
+  "include": ["*.js", "*.d.ts"]
+}

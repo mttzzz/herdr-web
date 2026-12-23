@@ -1,0 +1,35 @@
+{
+  "printWidth": 120,
+  "tabWidth": 2,
+  "useTabs": false,
+  "semi": false,
+  "singleQuote": true,
+  "trailingComma": "all",
+  "bracketSpacing": true,
+  "arrowParens": "always",
+  "endOfLine": "lf",
+  "singleAttributePerLine": true,
+  "vueIndentScriptAndStyle": false,
+  "htmlWhitespaceSensitivity": "css",
+  "sortImports": {
+    "newlinesBetween": true,
+    "internalPattern": ["~/", "~~/", "@/", "#"]
+  },
+  "sortPackageJson": { "sortScripts": false },
+  "overrides": [
+    {
+      "files": ["*.json", "*.jsonc"],
+      "options": { "printWidth": 80, "tabWidth": 2 }
+    }
+  ],
+  "ignorePatterns": [
+    "node_modules",
+    ".tmp",
+    ".lane",
+    // Copies of a shared configuration, compared with the original byte for byte.
+    "oxlint.base.json",
+    "oxlint.program.json",
+    // Prose: the formatter pads every table to its widest cell.
+    "**/*.md"
+  ]
+}
