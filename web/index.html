@@ -133,6 +133,94 @@
       z-index: 10;
     }
     #overlay.show { display: flex; }
+    #input-bar button[hidden] { display: none; }
+    /* file browser: download from the herdr machine */
+    #dl {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(13, 17, 23, 0.7);
+      z-index: 20;
+    }
+    #dl[hidden] { display: none; }
+    #dl-box {
+      outline: none;
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      max-width: 760px;
+      height: min(640px, 100%);
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      color: #c9d1d9;
+      font: 400 13px/1.4 "JetBrainsMono Nerd Web", monospace;
+      overflow: hidden;
+    }
+    #dl-head { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid #21262d; }
+    #dl-head button {
+      flex: 0 0 auto;
+      width: 36px;
+      font: 600 14px/1 "JetBrainsMono Nerd Web", monospace;
+      color: #c9d1d9;
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    #dl-head button:disabled { opacity: 0.4; cursor: default; }
+    #dl-path {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 10px;
+      font: 400 16px/1.2 "JetBrainsMono Nerd Web", monospace; /* >=16px stops iOS zoom-on-focus */
+      color: #c9d1d9;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      outline: none;
+    }
+    #dl-path:focus { border-color: #1f6feb; }
+    #dl-msg { padding: 4px 10px; min-height: 1.4em; color: #8b949e; font-size: 12px; }
+    #dl-msg.err { color: #f85149; }
+    #dl-list { flex: 1; overflow: auto; padding-bottom: 8px; }
+    .dl-row {
+      display: flex;
+      width: 100%;
+      gap: 10px;
+      align-items: center;
+      padding: 5px 10px;
+      border: 0;
+      background: transparent;
+      font: inherit;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .dl-row:hover { background: #21262d; }
+    .dl-row.sel { background: #1f6feb33; }
+    .dl-row.denied, .dl-row.other { color: #6e7681; cursor: default; }
+    .dl-icon { flex: 0 0 auto; width: 1.2em; text-align: center; color: #8b949e; }
+    .dl-row.dir .dl-icon { color: #58a6ff; }
+    .dl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .dl-size, .dl-time { flex: 0 0 auto; color: #8b949e; font-size: 12px; }
+    .dl-size { width: 6.5em; text-align: right; }
+    .dl-note { padding: 4px 10px; color: #8b949e; font-size: 12px; }
+    @media (max-width: 520px) {
+      #dl { padding: 0; }
+      #dl-box { height: 100%; border-radius: 0; border: 0; }
+      .dl-row { display: grid; grid-template-columns: 1.2em minmax(0, 1fr) auto; gap: 0 8px; }
+      .dl-icon { grid-row: 1 / span 2; }
+      .dl-size { grid-column: 3; width: auto; }
+      .dl-time { grid-column: 2 / span 2; }
+      .dl-time:empty { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -152,12 +240,25 @@
     </div>
     <div id="input-bar">
       <button id="file-btn" aria-label="attach file">&#xf0c6;</button>
+      <button id="dl-btn" aria-label="download files" hidden>&#xf019;</button>
       <textarea id="ibox" rows="1" placeholder="text / paste / files &#8594; composer" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
       <button id="send-btn" aria-label="send to composer">&#xf1d8;</button>
       <input type="file" id="file-input" multiple hidden />
     </div>
   </div>
   <div id="overlay"><div id="overlay-msg">disconnected — tap to reconnect</div></div>
+  <div id="dl" hidden>
+    <div id="dl-box" role="dialog" aria-label="download files" tabindex="-1">
+      <div id="dl-head">
+        <button id="dl-up" aria-label="parent folder" disabled>&#xf062;</button>
+        <input id="dl-path" type="text" aria-label="absolute path" placeholder="/absolute/path" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <button id="dl-refresh" aria-label="refresh">&#xf021;</button>
+        <button id="dl-close" aria-label="close">&#xf00d;</button>
+      </div>
+      <div id="dl-msg" role="status"></div>
+      <div id="dl-list" tabindex="-1"></div>
+    </div>
+  </div>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
   <script src="/vendor/addon-webgl.js"></script>

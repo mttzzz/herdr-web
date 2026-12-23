@@ -18,6 +18,7 @@ herdr-web is a [herdr](https://herdr.dev) plugin. It serves a web page that runs
 - **Phone and tablet friendly.** Touch scrolling, long-press for right-click, a bottom toolbar (`Esc` `Tab` `Ctrl+B` `Enter`, arrows) and adjustable font size.
 - **Images.** Kitty-graphics images drawn in your panes — agent screenshots, SVG figures that stream in — show up in the page.
 - **Input bar.** Paste text, screenshots or files, pick files with the attach button (your photo library on iOS) or drag and drop them anywhere. Files are uploaded to the herdr machine and pasted into the focused pane as absolute paths, which coding agents such as omp attach.
+- **Downloads.** Browse the focused pane's working directory and save files to your device. See [Downloads](#downloads).
 - **Copy-on-select** lands on the clipboard of the device you are browsing from.
 - **Layout-independent shortcuts.** herdr's keybindings work with any keyboard layout (Cyrillic, for example); typed text is never touched.
 - **Survives reloads and dropped connections.** Reload the page or lose Wi-Fi for a few seconds and you land on the same screen, images included: the tab gets its running herdr client back instead of starting a new one (15 s grace period by default).
@@ -116,6 +117,15 @@ Pasting into a terminal canvas is unreliable across browsers, so the page has a 
 
 Nothing here needs clipboard tools on the server, so it behaves the same on Linux, macOS and WSL hosts.
 
+### Downloads
+
+Use the download button next to the paperclip to save files from the herdr machine to your device.
+
+- The file browser opens at the **focused pane's working directory** when it is within the configured roots. Click a folder to open it and update the path bar. The list shows the current folder's immediate contents, including hidden files. Click a file to download it.
+- Enter an absolute path in the **path bar** to open a folder or highlight a file in its parent folder. The up arrow opens the parent folder and the refresh button reloads the listing.
+- Only what lies under the **download roots** is reachable: your home directory by default, see `HERDR_WEB_DOWNLOAD_ROOTS` in [Configuration](#configuration). Paths are checked after resolving symlinks and `..`; a symlink pointing outside is listed but greyed out.
+- The browser saves one file at a time over HTTP GET while the terminal stays connected. To download a folder, pack it in a pane first (`tar czf out.tgz dir/`).
+
 ## Phone & tablet
 
 > [!NOTE]
@@ -190,6 +200,7 @@ echo 'HERDR_WEB_HOST=0.0.0.0' >> "$(herdr plugin config-dir herdr-web)/.env"
 | `HERDR_WEB_AUTH` | `token` | `off` disables authentication entirely — see [Security](#security). |
 | `HERDR_WEB_BUN` | *(auto)* | The `bun` binary the control script uses; by default `bun` from `PATH`, else `~/.bun/bin/bun`. |
 | `HERDR_WEB_OPEN` | `1` | `0` stops `open` from launching a browser window. |
+| `HERDR_WEB_DOWNLOAD_ROOTS` | `$HOME` | What [Downloads](#downloads) can reach: `:`-separated absolute paths, for example `/home/me:/tmp`. `off` removes the feature (no button, the endpoints answer 404). |
 
 The **state directory** holds the token, `server.log`, the PID file and uploaded files. herdr hands it to the plugin as `HERDR_PLUGIN_STATE_DIR`; on Linux it is `~/.local/state/herdr/plugins/herdr-web/`.
 
@@ -201,7 +212,8 @@ The **state directory** holds the token, `server.log`, the PID file and uploaded
 - **Loopback by default.** The server listens on `127.0.0.1` only, so other machines cannot reach it until you change `HERDR_WEB_HOST` (for example to `0.0.0.0`).
 - **Token.** On first start the server generates a random token and stores it with mode `600`. Every route except `/health` (a liveness probe that returns counters only) answers 403 without it. To revoke it: stop the server, delete the token file, start again — old URLs and cookies stop working. `open` prints the URL and puts it on the clipboard and in a notification, so share it deliberately.
 - **No TLS.** The mirror speaks plain HTTP and WebSocket. On a shared or untrusted network the token, your keystrokes and your screen can be read by anyone on the path, so enable LAN mode only on networks you trust. **Do not forward the port to the internet.** To reach your machine from outside, use a VPN such as WireGuard or Tailscale, or an SSH tunnel.
-- **Other websites cannot drive it.** `/ws` and `/paste` answer 403 to a request whose `Origin` names another host, so a web page you happen to browse cannot reach the mirror from your own browser — even with authentication off. If you put a reverse proxy in front (to add TLS, for example), it must pass the original `Host` header through: Caddy does by default, with nginx add `proxy_set_header Host $host;` (and the usual WebSocket upgrade headers). Otherwise the page gets 403 on `/ws`.
+- **Other websites cannot drive it.** `/ws`, `/paste` and the download endpoints answer 403 to a request whose `Origin` names another host, so a web page you happen to browse cannot reach the mirror from your own browser — even with authentication off. If you put a reverse proxy in front (to add TLS, for example), it must pass the original `Host` header through: Caddy does by default, with nginx add `proxy_set_header Host $host;` (and the usual WebSocket upgrade headers). Otherwise the page gets 403 on `/ws`.
+- **Downloads** read files as your user within `HERDR_WEB_DOWNLOAD_ROOTS`, which defaults to your home directory. The download endpoints apply the same token and `Origin` checks as `/paste`. The download button uses the session cookie to keep the token out of browser download history.
 - **`HERDR_WEB_AUTH=off`** removes the token: anyone who reaches the port gets the terminal. Use it only on a network you control end to end, never together with port forwarding. The server logs a warning at startup.
 
 ## Troubleshooting
