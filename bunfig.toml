@@ -28,6 +28,14 @@ ClipboardAddon = "readonly"
 Unicode11Addon = "readonly"
 WebLinksAddon = "readonly"
 HerdrKittyView = "readonly"
+HerdrHttpSocket = "readonly"
+
+# These tests import web/http-socket.js, which defines it.
+[[lint.overrides]]
+files = ["web/http-socket.test.js", "server/protocol.test.js"]
+
+[lint.overrides.globals]
+HerdrHttpSocket = "readonly"
 
 [fmt]
 printWidth = 120
