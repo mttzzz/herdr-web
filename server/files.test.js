@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { contentDisposition, listDir, parseRoots, resolveFile, startDir, within } from "./files.ts";
 
-const tmp = mkdtempSync(join(tmpdir(), "herdr-web-files-"));
+/* The server answers with real paths, and on macOS the temporary directory is behind a symlink. */
+const tmp = realpathSync(mkdtempSync(join(tmpdir(), "herdr-web-files-")));
 const root = join(tmp, "root");
 const outside = join(tmp, "outside");
 

@@ -3,7 +3,16 @@
  * herdr whose `pane list` puts the focused pane in root/proj.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -13,7 +22,8 @@ const ROOT = join(import.meta.dir, "..");
 const PORT = 19000 + Math.floor(Math.random() * 1000);
 const PORT_OFF = PORT + 1000;
 const BASE = `http://127.0.0.1:${PORT}`;
-const dir = mkdtempSync(join(tmpdir(), "herdr-web-dl-"));
+/* real path: see files.test.js */
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "herdr-web-dl-")));
 const root = join(dir, "root");
 const TOKEN = "t".repeat(32);
 const NAME = "报告 1.pdf";
