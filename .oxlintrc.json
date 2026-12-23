@@ -11,7 +11,16 @@
       "rules": {
         "no-underscore-dangle": [
           "error",
-          { "allow": ["__term", "__kittyView", "__webgl", "__transport", "_core", "_renderService"] }
+          {
+            "allow": [
+              "__term",
+              "__kittyView",
+              "__webgl",
+              "__transport",
+              "_core",
+              "_renderService"
+            ]
+          }
         ]
       }
     },

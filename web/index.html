@@ -1,272 +1,483 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <title>herdr</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0d1117" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon.png" />
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-  <meta name="apple-mobile-web-app-title" content="herdr" />
-  <link rel="stylesheet" href="/vendor/xterm.css" />
-  <style>
-    @font-face {
-      font-family: "JetBrainsMono Nerd Web";
-      src: url(/fonts/JetBrainsMonoNFM-Regular.woff2) format("woff2");
-      font-weight: 400;
-      font-style: normal;
-      font-display: block;
-    }
-    @font-face {
-      font-family: "JetBrainsMono Nerd Web";
-      src: url(/fonts/JetBrainsMonoNFM-Bold.woff2) format("woff2");
-      font-weight: 700;
-      font-style: normal;
-      font-display: block;
-    }
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body {
-      height: 100%;
-      background: #0d1117;
-      overflow: hidden;
-      overscroll-behavior: none;
-    }
-    #wrap {
-      display: flex;
-      flex-direction: column;
-      height: 100dvh;
-      width: 100vw;
-    }
-    #term {
-      flex: 1;
-      min-height: 0;
-      padding: 2px 0 0 2px;
-      touch-action: none; /* drags become synthetic wheel reports, not browser pans */
-      -webkit-touch-callout: none; /* long press is our right click, not iOS's callout */
-    }
-    #term { position: relative; }
-    #term .xterm-screen { position: relative; }
-    /* The image overlay is one canvas sized to the screen element; placements are drawn
+  <head>
+    <meta charset="utf-8" />
+    <title>herdr</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta
+      name="theme-color"
+      content="#0d1117"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="32x32"
+      href="/icons/favicon.png"
+    />
+    <link
+      rel="apple-touch-icon"
+      href="/icons/apple-touch-icon.png"
+    />
+    <meta
+      name="apple-mobile-web-app-title"
+      content="herdr"
+    />
+    <link
+      rel="stylesheet"
+      href="/vendor/xterm.css"
+    />
+    <style>
+      @font-face {
+        font-family: 'JetBrainsMono Nerd Web';
+        src: url(/fonts/JetBrainsMonoNFM-Regular.woff2) format('woff2');
+        font-weight: 400;
+        font-style: normal;
+        font-display: block;
+      }
+      @font-face {
+        font-family: 'JetBrainsMono Nerd Web';
+        src: url(/fonts/JetBrainsMonoNFM-Bold.woff2) format('woff2');
+        font-weight: 700;
+        font-style: normal;
+        font-display: block;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        background: #0d1117;
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      #wrap {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        width: 100vw;
+      }
+      #term {
+        flex: 1;
+        min-height: 0;
+        padding: 2px 0 0 2px;
+        touch-action: none; /* drags become synthetic wheel reports, not browser pans */
+        -webkit-touch-callout: none; /* long press is our right click, not iOS's callout */
+      }
+      #term {
+        position: relative;
+      }
+      #term .xterm-screen {
+        position: relative;
+      }
+      /* The image overlay is one canvas sized to the screen element; placements are drawn
        into it, so there are no per-image DOM nodes and no blob URLs. */
-    #kitty-canvas { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
-    #term .xterm { height: 100%; }
-    /* scrollback is 0 (herdr scrolls itself) — the viewport scrollbar is dead weight,
+      #kitty-canvas {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 2;
+      }
+      #term .xterm {
+        height: 100%;
+      }
+      /* scrollback is 0 (herdr scrolls itself) — the viewport scrollbar is dead weight,
        and Windows browsers render it as a full-height classic bar */
-    #term .xterm-viewport {
-      overflow-y: hidden !important;
-      scrollbar-width: none;
-    }
-    #term .xterm-viewport::-webkit-scrollbar { display: none; }
-    #bar {
-      display: flex;
-      gap: 4px;
-      padding: 4px 6px;
-      background: #161b22;
-      border-top: 1px solid #21262d;
-      user-select: none;
-      -webkit-user-select: none;
-      touch-action: manipulation;
-    }
-    #bar button {
-      flex: 1;
-      min-width: 0;
-      padding: 7px 2px;
-      font: 600 12px/1 "JetBrainsMono Nerd Web", monospace;
-      color: #c9d1d9;
-      background: #21262d;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      cursor: pointer;
-      -webkit-tap-highlight-color: transparent;
-    }
-    #bar button:active { background: #30363d; }
-    #input-bar {
-      display: flex;
-      gap: 6px;
-      align-items: flex-end;
-      padding: 6px 6px calc(6px + env(safe-area-inset-bottom)) 6px;
-      background: #161b22;
-      border-top: 1px solid #21262d;
-    }
-    #input-bar button {
-      flex: 0 0 auto;
-      width: 38px;
-      padding: 9px 0;
-      font: 600 14px/1 "JetBrainsMono Nerd Web", monospace;
-      color: #c9d1d9;
-      background: #21262d;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      cursor: pointer;
-      -webkit-tap-highlight-color: transparent;
-    }
-    #input-bar button:active { background: #30363d; }
-    #ibox {
-      flex: 1;
-      min-width: 0;
-      height: 34px;
-      max-height: 120px;
-      padding: 8px 10px;
-      font: 400 16px/1.2 "JetBrainsMono Nerd Web", monospace; /* >=16px stops iOS zoom-on-focus */
-      color: #c9d1d9;
-      background: #0d1117;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      outline: none;
-      resize: none;
-      overflow-y: auto;
-    }
-    #ibox:focus { border-color: #1f6feb; }
-    #ibox { scrollbar-width: none; }
-    #ibox::-webkit-scrollbar { display: none; }
-    #overlay {
-      position: fixed;
-      inset: 0;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: rgba(13, 17, 23, 0.82);
-      color: #c9d1d9;
-      font: 500 15px/1.6 "JetBrainsMono Nerd Web", monospace;
-      text-align: center;
-      cursor: pointer;
-      z-index: 10;
-    }
-    #overlay.show { display: flex; }
-    #input-bar button[hidden] { display: none; }
-    /* file browser: download from the herdr machine */
-    #dl {
-      position: fixed;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      background: rgba(13, 17, 23, 0.7);
-      z-index: 20;
-    }
-    #dl[hidden] { display: none; }
-    #dl-box {
-      outline: none;
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-      max-width: 760px;
-      height: min(640px, 100%);
-      background: #161b22;
-      border: 1px solid #30363d;
-      border-radius: 8px;
-      color: #c9d1d9;
-      font: 400 13px/1.4 "JetBrainsMono Nerd Web", monospace;
-      overflow: hidden;
-    }
-    #dl-head { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid #21262d; }
-    #dl-head button {
-      flex: 0 0 auto;
-      width: 36px;
-      font: 600 14px/1 "JetBrainsMono Nerd Web", monospace;
-      color: #c9d1d9;
-      background: #21262d;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    #dl-head button:disabled { opacity: 0.4; cursor: default; }
-    #dl-path {
-      flex: 1;
-      min-width: 0;
-      padding: 7px 10px;
-      font: 400 16px/1.2 "JetBrainsMono Nerd Web", monospace; /* >=16px stops iOS zoom-on-focus */
-      color: #c9d1d9;
-      background: #0d1117;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      outline: none;
-    }
-    #dl-path:focus { border-color: #1f6feb; }
-    #dl-msg { padding: 4px 10px; min-height: 1.4em; color: #8b949e; font-size: 12px; }
-    #dl-msg.err { color: #f85149; }
-    #dl-list { flex: 1; overflow: auto; padding-bottom: 8px; }
-    .dl-row {
-      display: flex;
-      width: 100%;
-      gap: 10px;
-      align-items: center;
-      padding: 5px 10px;
-      border: 0;
-      background: transparent;
-      font: inherit;
-      color: inherit;
-      text-align: left;
-      cursor: pointer;
-      white-space: nowrap;
-      user-select: none;
-      -webkit-user-select: none;
-    }
-    .dl-row:hover { background: #21262d; }
-    .dl-row.sel { background: #1f6feb33; }
-    .dl-row.denied, .dl-row.other { color: #6e7681; cursor: default; }
-    .dl-icon { flex: 0 0 auto; width: 1.2em; text-align: center; color: #8b949e; }
-    .dl-row.dir .dl-icon { color: #58a6ff; }
-    .dl-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .dl-size, .dl-time { flex: 0 0 auto; color: #8b949e; font-size: 12px; }
-    .dl-size { width: 6.5em; text-align: right; }
-    .dl-note { padding: 4px 10px; color: #8b949e; font-size: 12px; }
-    @media (max-width: 520px) {
-      #dl { padding: 0; }
-      #dl-box { height: 100%; border-radius: 0; border: 0; }
-      .dl-row { display: grid; grid-template-columns: 1.2em minmax(0, 1fr) auto; gap: 0 8px; }
-      .dl-icon { grid-row: 1 / span 2; }
-      .dl-size { grid-column: 3; width: auto; }
-      .dl-time { grid-column: 2 / span 2; }
-      .dl-time:empty { display: none; }
-    }
-  </style>
-</head>
-<body>
-  <div id="wrap">
-    <div id="term"></div>
-    <div id="bar">
-      <button data-seq="\x1b">Esc</button>
-      <button data-seq="\t">Tab</button>
-      <button data-seq="\x02" data-prefix>C-b</button>
-      <button data-seq="\r">⏎</button>
-      <button data-seq="\x1b[D">←</button>
-      <button data-seq="\x1b[B">↓</button>
-      <button data-seq="\x1b[A">↑</button>
-      <button data-seq="\x1b[C">→</button>
-      <button id="font-dec">A−</button>
-      <button id="font-inc">A+</button>
-    </div>
-    <div id="input-bar">
-      <button id="file-btn" aria-label="attach file">&#xf0c6;</button>
-      <button id="dl-btn" aria-label="download files" hidden>&#xf019;</button>
-      <textarea id="ibox" rows="1" placeholder="text / paste / files &#8594; composer" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-      <button id="send-btn" aria-label="send to composer">&#xf1d8;</button>
-      <input type="file" id="file-input" multiple hidden />
-    </div>
-  </div>
-  <div id="overlay"><div id="overlay-msg">disconnected — tap to reconnect</div></div>
-  <div id="dl" hidden>
-    <div id="dl-box" role="dialog" aria-label="download files" tabindex="-1">
-      <div id="dl-head">
-        <button id="dl-up" aria-label="parent folder" disabled>&#xf062;</button>
-        <input id="dl-path" type="text" aria-label="absolute path" placeholder="/absolute/path" autocomplete="off" autocapitalize="off" spellcheck="false" />
-        <button id="dl-refresh" aria-label="refresh">&#xf021;</button>
-        <button id="dl-close" aria-label="close">&#xf00d;</button>
+      #term .xterm-viewport {
+        overflow-y: hidden !important;
+        scrollbar-width: none;
+      }
+      #term .xterm-viewport::-webkit-scrollbar {
+        display: none;
+      }
+      #bar {
+        display: flex;
+        gap: 4px;
+        padding: 4px 6px;
+        background: #161b22;
+        border-top: 1px solid #21262d;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: manipulation;
+      }
+      #bar button {
+        flex: 1;
+        min-width: 0;
+        padding: 7px 2px;
+        font:
+          600 12px/1 'JetBrainsMono Nerd Web',
+          monospace;
+        color: #c9d1d9;
+        background: #21262d;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #bar button:active {
+        background: #30363d;
+      }
+      #input-bar {
+        display: flex;
+        gap: 6px;
+        align-items: flex-end;
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom)) 6px;
+        background: #161b22;
+        border-top: 1px solid #21262d;
+      }
+      #input-bar button {
+        flex: 0 0 auto;
+        width: 38px;
+        padding: 9px 0;
+        font:
+          600 14px/1 'JetBrainsMono Nerd Web',
+          monospace;
+        color: #c9d1d9;
+        background: #21262d;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #input-bar button:active {
+        background: #30363d;
+      }
+      #ibox {
+        flex: 1;
+        min-width: 0;
+        height: 34px;
+        max-height: 120px;
+        padding: 8px 10px;
+        font:
+          400 16px/1.2 'JetBrainsMono Nerd Web',
+          monospace; /* >=16px stops iOS zoom-on-focus */
+        color: #c9d1d9;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        outline: none;
+        resize: none;
+        overflow-y: auto;
+      }
+      #ibox:focus {
+        border-color: #1f6feb;
+      }
+      #ibox {
+        scrollbar-width: none;
+      }
+      #ibox::-webkit-scrollbar {
+        display: none;
+      }
+      #overlay {
+        position: fixed;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(13, 17, 23, 0.82);
+        color: #c9d1d9;
+        font:
+          500 15px/1.6 'JetBrainsMono Nerd Web',
+          monospace;
+        text-align: center;
+        cursor: pointer;
+        z-index: 10;
+      }
+      #overlay.show {
+        display: flex;
+      }
+      #input-bar button[hidden] {
+        display: none;
+      }
+      /* file browser: download from the herdr machine */
+      #dl {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(13, 17, 23, 0.7);
+        z-index: 20;
+      }
+      #dl[hidden] {
+        display: none;
+      }
+      #dl-box {
+        outline: none;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        max-width: 760px;
+        height: min(640px, 100%);
+        background: #161b22;
+        border: 1px solid #30363d;
+        border-radius: 8px;
+        color: #c9d1d9;
+        font:
+          400 13px/1.4 'JetBrainsMono Nerd Web',
+          monospace;
+        overflow: hidden;
+      }
+      #dl-head {
+        display: flex;
+        gap: 6px;
+        padding: 8px;
+        border-bottom: 1px solid #21262d;
+      }
+      #dl-head button {
+        flex: 0 0 auto;
+        width: 36px;
+        font:
+          600 14px/1 'JetBrainsMono Nerd Web',
+          monospace;
+        color: #c9d1d9;
+        background: #21262d;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      #dl-head button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      #dl-path {
+        flex: 1;
+        min-width: 0;
+        padding: 7px 10px;
+        font:
+          400 16px/1.2 'JetBrainsMono Nerd Web',
+          monospace; /* >=16px stops iOS zoom-on-focus */
+        color: #c9d1d9;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        outline: none;
+      }
+      #dl-path:focus {
+        border-color: #1f6feb;
+      }
+      #dl-msg {
+        padding: 4px 10px;
+        min-height: 1.4em;
+        color: #8b949e;
+        font-size: 12px;
+      }
+      #dl-msg.err {
+        color: #f85149;
+      }
+      #dl-list {
+        flex: 1;
+        overflow: auto;
+        padding-bottom: 8px;
+      }
+      .dl-row {
+        display: flex;
+        width: 100%;
+        gap: 10px;
+        align-items: center;
+        padding: 5px 10px;
+        border: 0;
+        background: transparent;
+        font: inherit;
+        color: inherit;
+        text-align: left;
+        cursor: pointer;
+        white-space: nowrap;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .dl-row:hover {
+        background: #21262d;
+      }
+      .dl-row.sel {
+        background: #1f6feb33;
+      }
+      .dl-row.denied,
+      .dl-row.other {
+        color: #6e7681;
+        cursor: default;
+      }
+      .dl-icon {
+        flex: 0 0 auto;
+        width: 1.2em;
+        text-align: center;
+        color: #8b949e;
+      }
+      .dl-row.dir .dl-icon {
+        color: #58a6ff;
+      }
+      .dl-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .dl-size,
+      .dl-time {
+        flex: 0 0 auto;
+        color: #8b949e;
+        font-size: 12px;
+      }
+      .dl-size {
+        width: 6.5em;
+        text-align: right;
+      }
+      .dl-note {
+        padding: 4px 10px;
+        color: #8b949e;
+        font-size: 12px;
+      }
+      @media (max-width: 520px) {
+        #dl {
+          padding: 0;
+        }
+        #dl-box {
+          height: 100%;
+          border-radius: 0;
+          border: 0;
+        }
+        .dl-row {
+          display: grid;
+          grid-template-columns: 1.2em minmax(0, 1fr) auto;
+          gap: 0 8px;
+        }
+        .dl-icon {
+          grid-row: 1 / span 2;
+        }
+        .dl-size {
+          grid-column: 3;
+          width: auto;
+        }
+        .dl-time {
+          grid-column: 2 / span 2;
+        }
+        .dl-time:empty {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <div id="term"></div>
+      <div id="bar">
+        <button data-seq="\x1b">Esc</button>
+        <button data-seq="\t">Tab</button>
+        <button
+          data-seq="\x02"
+          data-prefix
+        >
+          C-b
+        </button>
+        <button data-seq="\r">⏎</button>
+        <button data-seq="\x1b[D">←</button>
+        <button data-seq="\x1b[B">↓</button>
+        <button data-seq="\x1b[A">↑</button>
+        <button data-seq="\x1b[C">→</button>
+        <button id="font-dec">A−</button>
+        <button id="font-inc">A+</button>
       </div>
-      <div id="dl-msg" role="status"></div>
-      <div id="dl-list" tabindex="-1"></div>
+      <div id="input-bar">
+        <button
+          id="file-btn"
+          aria-label="attach file"
+        >
+          &#xf0c6;
+        </button>
+        <button
+          id="dl-btn"
+          aria-label="download files"
+          hidden
+        >
+          &#xf019;
+        </button>
+        <textarea
+          id="ibox"
+          rows="1"
+          placeholder="text / paste / files &#8594; composer"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        ></textarea>
+        <button
+          id="send-btn"
+          aria-label="send to composer"
+        >
+          &#xf1d8;
+        </button>
+        <input
+          type="file"
+          id="file-input"
+          multiple
+          hidden
+        />
+      </div>
     </div>
-  </div>
-  <script src="/vendor/xterm.js"></script>
-  <script src="/vendor/addon-fit.js"></script>
-  <script src="/vendor/addon-webgl.js"></script>
-  <script src="/vendor/addon-clipboard.js"></script>
-  <script src="/vendor/addon-unicode11.js"></script>
-  <script src="/vendor/addon-web-links.js"></script>
-  <script src="/kitty-view.js"></script>
-  <script src="/http-socket.js"></script>
-  <script src="/app.js"></script>
-</body>
+    <div id="overlay"><div id="overlay-msg">disconnected — tap to reconnect</div></div>
+    <div
+      id="dl"
+      hidden
+    >
+      <div
+        id="dl-box"
+        role="dialog"
+        aria-label="download files"
+        tabindex="-1"
+      >
+        <div id="dl-head">
+          <button
+            id="dl-up"
+            aria-label="parent folder"
+            disabled
+          >
+            &#xf062;
+          </button>
+          <input
+            id="dl-path"
+            type="text"
+            aria-label="absolute path"
+            placeholder="/absolute/path"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <button
+            id="dl-refresh"
+            aria-label="refresh"
+          >
+            &#xf021;
+          </button>
+          <button
+            id="dl-close"
+            aria-label="close"
+          >
+            &#xf00d;
+          </button>
+        </div>
+        <div
+          id="dl-msg"
+          role="status"
+        ></div>
+        <div
+          id="dl-list"
+          tabindex="-1"
+        ></div>
+      </div>
+    </div>
+    <script src="/vendor/xterm.js"></script>
+    <script src="/vendor/addon-fit.js"></script>
+    <script src="/vendor/addon-webgl.js"></script>
+    <script src="/vendor/addon-clipboard.js"></script>
+    <script src="/vendor/addon-unicode11.js"></script>
+    <script src="/vendor/addon-web-links.js"></script>
+    <script src="/kitty-view.js"></script>
+    <script src="/http-socket.js"></script>
+    <script src="/app.js"></script>
+  </body>
 </html>
