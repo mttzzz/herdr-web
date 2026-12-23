@@ -13,6 +13,7 @@ How herdr-web is put together, and the behaviour that is not obvious from using 
 - [Images](#images)
 - [Rendering: the WebGL glyph-atlas workaround](#rendering-the-webgl-glyph-atlas-workaround)
 - [Uploads](#uploads)
+- [Downloads](#downloads)
 - [Authentication and cross-site requests](#authentication-and-cross-site-requests)
 - [Wire protocol and versions](#wire-protocol-and-versions)
 - [Defaults and limits](#defaults-and-limits)
@@ -204,12 +205,21 @@ One path per paste, because coding agents such as omp attach a pasted file only 
 
 Nothing here needs clipboard tooling on the server, so it behaves the same on Linux, macOS and WSL hosts. The files land on the machine where herdr runs, which is where the agent can read them.
 
+## Downloads
+
+Files go the other way over plain HTTP too, and the terminal connection is not involved.
+
+- **Listing.** `GET /files/list?path=…` returns one folder level (name, type, size, modification time; folders first, hidden files included). Without a `path` it opens the focused pane's working directory, which the server asks herdr for (`herdr pane list`), and falls back to the first root when herdr cannot tell. With `select=1` the path of a file lists its folder and names the file.
+- **Sending.** `GET /download?path=…` streams a regular file as an attachment; nothing is buffered, and folders, FIFOs and devices are refused. It is always `application/octet-stream` with `nosniff`, so an HTML file from the herdr machine is saved and never runs in the mirror's origin. The page asks with `HEAD` first: a refusal becomes a message in the file browser instead of a bare error page. The reason travels in the `x-herdr-web-error` header, because a `HEAD` answer has no body.
+- **Roots.** Every path is judged after `realpath`, so `..` and a symlink that leads out are refused alike. The roots are `HERDR_WEB_DOWNLOAD_ROOTS`, `$HOME` by default. They are not a security boundary against someone who has the page, because that page is a full terminal; they keep the file browser to what it is for.
+- **The token stays out of the link.** The download link carries no `?token=`, which would end up in the browser's download history: the cookie authorizes it.
+
 ## Authentication and cross-site requests
 
 - **Token.** On first start the server generates a random token (a UUID without dashes) and writes it to the token file with mode `600`. Candidates are compared in constant time, through SHA-256 digests. `HERDR_WEB_AUTH=off` skips all of this.
 - **Query first, cookie after.** A request with `?token=…` is checked against the token, and the first page load is answered with a `herdr_web_token` cookie (HttpOnly, SameSite=Strict, one year). The page then removes the token from the address bar; its WebSocket and upload requests carry the token it was opened with, and after a reload the cookie takes over.
-- **What needs it.** The page and its scripts, fonts and icons, `/ws`, `/paste` and `/img/<hash>`. `/health` does not: it is the liveness probe the control script uses, and it returns counters only. An unknown path answers 403 without a token and 404 with one.
-- **Cross-site requests.** Browsers do not apply the same-origin policy to WebSocket connections, and let a page send simple POSTs to other sites, so a page on some other site could try to reach the mirror from your own browser. `/ws` and `/paste` therefore answer 403 to any request whose `Origin` names a different host than the request's `Host` (an unparsable `Origin`, such as `null`, counts as different). The mirror's own page is same-origin, and native clients send no `Origin`. Together with the token that makes two independent barriers; with `HERDR_WEB_AUTH=off` it is the only one besides network reachability. A reverse proxy in front of the mirror has to pass the original `Host` header through.
+- **What needs it.** The page and its scripts, fonts and icons, `/ws`, `/paste`, `/files/list`, `/download` and `/img/<hash>`. `/health` does not: it is the liveness probe the control script uses, and it returns counters only. An unknown path answers 403 without a token and 404 with one.
+- **Cross-site requests.** Browsers do not apply the same-origin policy to WebSocket connections, and let a page send simple POSTs to other sites, so a page on some other site could try to reach the mirror from your own browser. `/ws`, `/paste`, `/files/list` and `/download` therefore answer 403 to any request whose `Origin` names a different host than the request's `Host` (an unparsable `Origin`, such as `null`, counts as different). The mirror's own page is same-origin, and native clients send no `Origin`. Together with the token that makes two independent barriers; with `HERDR_WEB_AUTH=off` it is the only one besides network reachability. A reverse proxy in front of the mirror has to pass the original `Host` header through.
 
 ## Wire protocol and versions
 
@@ -223,6 +233,8 @@ Nothing here needs clipboard tooling on the server, so it behaves the same on Li
 | HTTP | `GET /ws` | WebSocket upgrade. Query: `cols`, `rows`, `v`, `tab`, `resume`, and `token` when the page was opened with one. |
 | HTTP | `GET /img/<hash>` | The PNG an `img` operation names. |
 | HTTP | `POST /paste?name=…` | An upload; answers `{"ok":true,"path":"…"}`. |
+| HTTP | `GET /files/list?path=…` | One folder level: `{"path","parent","entries":[{"name","type","size","mtime"}]}`, plus `select` when `select=1` named a file. `HEAD` tells whether downloads are on. |
+| HTTP | `GET /download?path=…` | The file, as an attachment. `HEAD` runs the same checks. |
 | HTTP | `GET /health` | Counters; the only route that needs no token. |
 
 The page announces its protocol with `v=` on the WebSocket URL. A tab that is still running an older bundle — left open across an update, or served from a stale cache — keeps what it was built for:
@@ -270,13 +282,14 @@ Reloading the tab upgrades it. `/health` counts pages on an older protocol as `l
 |---|---|
 | `server/server.ts` | HTTP and WebSocket server; seats (the herdr clients); auth; resume; flow control; uploads; `/health`. |
 | `server/kitty-stream.ts` | Kitty graphics parser: APC → operations, pixel hashing and deduplication, the page's memory budget, terminal-mode tracking. |
+| `server/files.ts` | Downloads: the roots, path checks, folder listing, the attachment header. |
 | `server/image-store.ts` | The shared PNG store behind `/img/<hash>`, and the worker-thread encoder. |
 | `server/png.ts`, `server/png-worker.ts` | The PNG encoder and its worker entry point. |
 | `server/screen.ts` | The headless terminal that keeps each tab's screen, and its snapshots. |
 | `web/index.html` | Markup and styles: terminal, toolbar, input bar, reconnect overlay. |
-| `web/app.js` | The page: terminal setup, reconnect and resume, flow-control acks, touch gestures, keyboard handling, input bar, toolbar. |
+| `web/app.js` | The page: terminal setup, reconnect and resume, flow-control acks, touch gestures, keyboard handling, input bar, file browser, toolbar. |
 | `web/kitty-view.js` | The image canvas. |
 | `web/fonts/`, `web/icons/` | The bundled font (with its OFL license), the favicon and the home-screen icon. |
 | `scripts/web-ctl.sh` | The entry point behind every plugin action. |
 | `herdr-plugin.toml` | The plugin manifest. |
-| `server/*.test.js`, `web/*.test.js` | Tests: wire contract, Kitty parser, PNG encoder and store, image canvas. |
+| `server/*.test.js`, `web/*.test.js` | Tests: wire contract, Kitty parser, PNG encoder and store, headless screen, downloads, image canvas. |

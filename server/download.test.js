@@ -52,15 +52,16 @@ beforeAll(async () => {
   mkdirSync(join(root, "proj"), { recursive: true });
   writeFileSync(join(root, "proj", NAME), BODY);
   writeFileSync(join(root, "proj/.env"), "hidden fixture");
+  writeFileSync(join(root, "proj/empty.log"), "");
   execFileSync("mkfifo", [join(root, "proj/fifo")]);
   writeFileSync(join(dir, "outside.txt"), "outside");
   symlinkSync(join(dir, "outside.txt"), join(root, "proj/escape"));
   writeFileSync(join(dir, "token"), TOKEN, { mode: 0o600 });
   writeFileSync(
     join(dir, "fake-herdr.sh"),
-    `#!/bin/sh\n[ "$*" = "--session download-test pane list" ] || exit 1\necho '${JSON.stringify({ result: { panes: [
-      { focused: true, cwd: root, foreground_cwd: join(root, "proj") },
-    ] } })}'\n`,
+    `#!/bin/sh\n[ "$*" = "--session download-test pane list" ] || exit 1\necho '${JSON.stringify({
+      result: { panes: [{ focused: true, cwd: root, foreground_cwd: join(root, "proj") }] },
+    })}'\n`,
   );
   chmodSync(join(dir, "fake-herdr.sh"), 0o755);
   await start(PORT, { HERDR_WEB_DOWNLOAD_ROOTS: root });
@@ -101,6 +102,13 @@ test("download is byte-identical, an attachment with the UTF-8 name", async () =
   expect(res.headers.get("content-disposition")).toContain(`filename*=UTF-8''${encodeURIComponent(NAME)}`);
   const got = Buffer.from(await res.arrayBuffer());
   expect(sha(got)).toBe(sha(readFileSync(join(root, "proj", NAME))));
+});
+
+test("an empty file is a file, not a 204 the browser would drop", async () => {
+  const res = await fetch(`${BASE}/download?${q(join(root, "proj/empty.log"))}`);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-disposition")).toContain("empty.log");
+  expect(await res.text()).toBe("");
 });
 
 test("HEAD checks without a body", async () => {

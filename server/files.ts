@@ -30,11 +30,18 @@ export type Resolved = { ok: true; real: string; st: Stats } | Fail;
 
 /** `off` → null (feature disabled). Otherwise `:`-separated absolute paths, realpath'd;
  * missing ones are skipped (and reported through `warn`). Nothing usable → null. */
-export function parseRoots(raw: string | undefined, home: string, warn: (msg: string) => void = () => {}): string[] | null {
+export function parseRoots(
+  raw: string | undefined,
+  home: string,
+  warn: (msg: string) => void = () => {},
+): string[] | null {
   const spec = (raw ?? "").trim();
   if (spec.toLowerCase() === "off") return null;
   const roots: string[] = [];
-  for (const p of (spec || home).split(":").map((s) => s.trim()).filter(Boolean)) {
+  for (const p of (spec || home)
+    .split(":")
+    .map((s) => s.trim())
+    .filter(Boolean)) {
     if (!p.startsWith("/")) {
       warn(`download root is not an absolute path, skipped: ${p}`);
       continue;
@@ -81,7 +88,10 @@ export async function resolveAllowed(roots: string[], path: string | null): Prom
 }
 
 /** A regular file the server may send, or why not. */
-export async function resolveFile(roots: string[], path: string | null): Promise<(Exclude<Resolved, Fail> & { name: string }) | Fail> {
+export async function resolveFile(
+  roots: string[],
+  path: string | null,
+): Promise<(Exclude<Resolved, Fail> & { name: string }) | Fail> {
   const r = await resolveAllowed(roots, path);
   if (!r.ok) return r;
   if (!r.st.isFile()) return { ok: false, status: 400, error: "not a regular file" };
@@ -119,7 +129,11 @@ const BATCH = 512;
 
 /** One folder level, complete (no cap), folders first, then by name. `path` naming a file
  * can select the file when the path bar explicitly requests it. */
-export async function listDir(roots: string[], path: string, selectFile = false): Promise<{ ok: true; listing: Listing } | Fail> {
+export async function listDir(
+  roots: string[],
+  path: string,
+  selectFile = false,
+): Promise<{ ok: true; listing: Listing } | Fail> {
   const r = await resolveAllowed(roots, path);
   if (!r.ok) return r;
   let dir = r.real;

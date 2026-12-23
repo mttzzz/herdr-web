@@ -72,7 +72,7 @@ describe("resolveFile", () => {
     ["not found", join(root, "nope"), 404],
     ["directory", join(root, "proj"), 400],
     ["fifo", join(root, "proj/fifo"), 400],
-  ])("%s → %d", async (_, path, status) => {
+  ])("%s (%p) → %d", async (_, path, status) => {
     const r = await resolveFile(roots, path);
     expect(r.ok).toBe(false);
     expect(r.status).toBe(status);
@@ -97,7 +97,12 @@ describe("listDir", () => {
     expect(listing.path).toBe(join(root, "proj"));
     expect(listing.parent).toBe(root);
     const byName = Object.fromEntries(listing.entries.map((e) => [e.name, e]));
-    expect(listing.entries.slice(0, 2).map((e) => e.name).sort()).toEqual(["sub", "subLink"]);
+    expect(
+      listing.entries
+        .slice(0, 2)
+        .map((e) => e.name)
+        .sort(),
+    ).toEqual(["sub", "subLink"]);
     expect(byName[".env"].type).toBe("file");
     expect(byName["report.pdf"]).toMatchObject({ type: "file", size: 3 });
     expect(byName.escape.type).toBe("denied");
@@ -127,13 +132,13 @@ describe("listDir", () => {
     const r = await listDir(roots, outside);
     expect(r.ok ? 200 : r.status).toBe(403);
   });
-  test("no cap on entries", async () => {
+  test("a folder larger than one batch of stats arrives whole", async () => {
     const big = join(root, "big");
     mkdirSync(big);
-    for (let i = 0; i < 10000; i++) writeFileSync(join(big, `f${i}`), "");
+    for (let i = 0; i < 1200; i++) writeFileSync(join(big, `f${i}`), "");
     const r = await listDir(roots, big);
-    expect(r.ok && r.listing.entries.length).toBe(10000);
-    expect(r.ok && r.listing.entries.at(-1).name).toBe("f9999");
+    expect(r.ok && r.listing.entries.length).toBe(1200);
+    expect(r.ok && r.listing.entries.at(-1).name).toBe("f1199");
   });
 });
 
@@ -153,15 +158,23 @@ describe("startDir", () => {
   }
   const roots = [root];
   test("focused pane's foreground cwd", async () => {
-    const bin = fake(JSON.stringify({ result: { panes: [
-      { focused: false, cwd: join(root, "proj/sub") },
-      { focused: true, cwd: root, foreground_cwd: join(root, "proj") },
-    ] } }));
+    const bin = fake(
+      JSON.stringify({
+        result: {
+          panes: [
+            { focused: false, cwd: join(root, "proj/sub") },
+            { focused: true, cwd: root, foreground_cwd: join(root, "proj") },
+          ],
+        },
+      }),
+    );
     expect(await startDir(roots, bin, "")).toBe(join(root, "proj"));
   });
   test("falls back to the pane's cwd, then the first root", async () => {
     const noFg = fake(JSON.stringify({ result: { panes: [{ focused: true, cwd: join(root, "proj") }] } }));
-    const outsideFg = fake(JSON.stringify({ result: { panes: [{ focused: true, cwd: join(root, "proj"), foreground_cwd: outside }] } }));
+    const outsideFg = fake(
+      JSON.stringify({ result: { panes: [{ focused: true, cwd: join(root, "proj"), foreground_cwd: outside }] } }),
+    );
     expect(await startDir(roots, noFg, "")).toBe(join(root, "proj"));
     expect(await startDir(roots, outsideFg, "")).toBe(root);
     const outsideAll = fake(JSON.stringify({ result: { panes: [{ focused: true, cwd: outside }] } }));

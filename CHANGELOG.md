@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- **Downloads.** A button next to the paperclip opens a file browser at the focused pane's working directory and saves files from the herdr machine to your device. `HERDR_WEB_DOWNLOAD_ROOTS` sets what it can reach (your home directory by default; `off` removes the feature). By [@JinnanDuan](https://github.com/JinnanDuan) in [#4](https://github.com/mttzzz/herdr-web/pull/4).
 - **Watchdog.** herdr starts the server once and does not supervise it, so a server killed by an out-of-memory killer stayed down until herdr restarted. The new `watchdog` action (`web-ctl.sh watchdog`) starts it again when its PID file is there and `/health` does not answer within 10 seconds, killing a hung one first; a server stopped with `stop` is left alone. `systemd/herdr-web-watchdog.{service,timer}` run it every minute through herdr on Linux; see *Supervision* in the README.
 
 ### Changed

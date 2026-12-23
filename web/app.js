@@ -777,11 +777,14 @@
   let dlCurrent = null;
   let dlRequest = null;
   const dlMore = new WeakMap();
-  const dlObserver = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) dlMore.get(entry.target)?.();
-    }
-  }, { root: dlList, rootMargin: "200px" });
+  const dlObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) dlMore.get(entry.target)?.();
+      }
+    },
+    { root: dlList, rootMargin: "200px" },
+  );
 
   /* Downloads ride the cookie only: a token in the link would sit in the browser's download
    * history. The HEAD check before each download goes the same way, so it fails first. */
@@ -796,7 +799,9 @@
 
   const errorOf = (res) => {
     const message = res.headers.get("x-herdr-web-error");
-    return message === "forbidden" ? "Not authorized. Reopen the page with your token link." : message || `HTTP ${res.status}`;
+    return message === "forbidden"
+      ? "Not authorized. Reopen the page with your token link."
+      : message || `HTTP ${res.status}`;
   };
 
   async function fetchListing(path, select, signal) {

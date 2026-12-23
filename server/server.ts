@@ -67,7 +67,9 @@ const AUTH_OFF = (process.env.HERDR_WEB_AUTH ?? "token").toLowerCase() === "off"
 /* Captured before the child-env filter strips HERDR_*. */
 const HERDR_BIN = process.env.HERDR_BIN_PATH ?? "herdr";
 /* What the page's file browser may reach (`:`-separated); `off` turns downloads off. */
-const DOWNLOAD_ROOTS = parseRoots(process.env.HERDR_WEB_DOWNLOAD_ROOTS, homedir(), (m) => console.log(`herdr-web: ${m}`));
+const DOWNLOAD_ROOTS = parseRoots(process.env.HERDR_WEB_DOWNLOAD_ROOTS, homedir(), (m) =>
+  console.log(`herdr-web: ${m}`),
+);
 
 /* ---------- herdr keybinding prefix ---------- */
 
@@ -817,7 +819,8 @@ async function handleFiles(req: Request, url: URL, srv: Bun.Server<WsData>): Pro
   if (req.method === "HEAD") return new Response(null, { headers });
   /* Let slow clients finish streaming the file. */
   srv.timeout(req, 0);
-  return new Response(Bun.file(r.real), { headers });
+  /* Bun 1.3.5 answers 204 for an empty Bun.file, and a browser saves nothing on a 204 */
+  return new Response(r.st.size === 0 ? "" : Bun.file(r.real), { headers });
 }
 
 const server = Bun.serve<WsData>({
@@ -1033,9 +1036,7 @@ console.log(
   `herdr-web listening on http://${server.hostname}:${server.port} ` +
     `(session=${SESSION || "default"}, max_clients=${MAX_CLIENTS}, herdr=${HERDR_BIN})`,
 );
-console.log(
-  DOWNLOAD_ROOTS ? `herdr-web: downloads from ${DOWNLOAD_ROOTS.join(":")}` : "herdr-web: downloads off",
-);
+console.log(DOWNLOAD_ROOTS ? `herdr-web: downloads from ${DOWNLOAD_ROOTS.join(":")}` : "herdr-web: downloads off");
 if (AUTH_OFF) {
   console.log(
     "herdr-web: HERDR_WEB_AUTH=off — no authentication, the terminal is open to anyone who " +
