@@ -3,7 +3,7 @@
  * build step. The tests import these scripts too, and they run on Bun, so nothing here may
  * need the browser's types (those are in page.d.ts).
  */
-import type { Op } from '../server/ops.ts'
+import type { Op } from '../server/wire.ts'
 
 declare global {
   /** An event handler property that takes the browser's own event as well as our plain object. */

@@ -11,20 +11,8 @@ import type { Stats } from 'node:fs'
 import { access, constants, lstat, readdir, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
-export type EntryType = 'file' | 'dir' | 'other' | 'denied'
-export interface Entry {
-  name: string
-  type: EntryType
-  size: number
-  mtime: number
-}
-export interface Listing {
-  path: string
-  parent: string | null
-  /** set when the request named a file: its name, in `path` (the file's folder) */
-  select?: string
-  entries: Entry[]
-}
+import type { Entry, EntryType, Listing } from './wire.ts'
+
 export type Fail = { ok: false; status: number; error: string }
 export type Resolved = { ok: true; real: string; st: Stats } | Fail
 
@@ -65,7 +53,7 @@ export function within(roots: string[], real: string): boolean {
 }
 
 function fsFail(err: unknown): Fail {
-  const code = (err as NodeJS.ErrnoException)?.code
+  const code = err instanceof Error && 'code' in err ? err.code : undefined
   if (code === 'EACCES' || code === 'EPERM') return { ok: false, status: 403, error: 'permission denied' }
   return { ok: false, status: 404, error: 'no such file or directory' }
 }

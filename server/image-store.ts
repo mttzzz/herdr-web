@@ -10,9 +10,12 @@
  * the URL names the content, the browser's HTTP cache keeps it across reloads and reconnects.
  */
 
-import type { ImgFmt } from './ops.ts'
+import type { ImgFmt } from './wire.ts'
 
-export type Encoder = (px: Uint8Array, w: number, h: number, channels: 3 | 4) => Promise<Uint8Array>
+/** Pixels, raw or as PNG, on a plain ArrayBuffer: a worker can take it over. */
+type Pixels = Uint8Array<ArrayBuffer>
+
+export type Encoder = (px: Pixels, w: number, h: number, channels: 3 | 4) => Promise<Pixels>
 
 export interface ImageStoreStats {
   entries: number
@@ -28,9 +31,9 @@ export interface ImageStoreStats {
 export interface ImageStore {
   /** Make `hash` fetchable: encodes at most once per hash. False for pixels that cannot be
    * served (raw pixels without dimensions, a payload shorter than they claim). */
-  put(hash: string, fmt: ImgFmt, w: number, h: number, px: Uint8Array): boolean
+  put(hash: string, fmt: ImgFmt, w: number, h: number, px: Pixels): boolean
   /** The PNG for `hash`, after an encode in flight finishes; null when unknown or failed. */
-  get(hash: string): Promise<Uint8Array | null>
+  get(hash: string): Promise<Pixels | null>
   /** Whether `hash` is fetchable (ready or encoding): a page taking a running herdr client
    * over is sent URLs only for pixels the store still has. */
   has(hash: string): boolean
@@ -38,8 +41,8 @@ export interface ImageStore {
 }
 
 interface Entry {
-  bytes: Uint8Array | null
-  ready: Promise<Uint8Array | null>
+  bytes: Pixels | null
+  ready: Promise<Pixels | null>
 }
 
 /* A few hundred screenshots as PNG. A page fetches right after the op that names the image, so
@@ -77,7 +80,7 @@ export function createImageStore(opts: { encode: Encoder; budgetBytes?: number }
         touch(hash, have)
         return true
       }
-      let encoded: Promise<Uint8Array>
+      let encoded: Promise<Pixels>
       if (fmt === 'png') {
         encoded = Promise.resolve(px)
       } else {
@@ -132,34 +135,34 @@ export function createImageStore(opts: { encode: Encoder; budgetBytes?: number }
 export function workerEncoder(): Encoder {
   let worker: Worker | null = null
   let seq = 0
-  const waiting = new Map<number, { resolve(png: Uint8Array): void; reject(err: Error): void }>()
+  const waiting = new Map<number, { resolve(png: Pixels): void; reject(err: Error): void }>()
 
   function spawn(): Worker {
     const w = new Worker(new URL('./png-worker.ts', import.meta.url).href)
-    w.onmessage = ({ data }: MessageEvent<{ id: number; png?: Uint8Array; error?: string }>) => {
+    w.addEventListener('message', ({ data }: MessageEvent<{ id: number; png?: Pixels; error?: string }>) => {
       const job = waiting.get(data.id)
       if (!job) return
       waiting.delete(data.id)
       if (data.png) job.resolve(data.png)
       else job.reject(new Error(data.error ?? 'no output'))
-    }
-    w.onerror = (ev: ErrorEvent) => {
+    })
+    w.addEventListener('error', (ev) => {
       for (const job of waiting.values()) job.reject(new Error(`png worker died: ${ev.message}`))
       waiting.clear()
       w.terminate()
       if (worker === w) worker = null
-    }
+    })
     return w
   }
 
   return (px, w, h, channels) => {
-    const job = Promise.withResolvers<Uint8Array>()
+    const job = Promise.withResolvers<Pixels>()
     worker ??= spawn()
     const id = ++seq
     waiting.set(id, job)
     /* Hand the pixels over rather than copy them, unless they share a buffer with others. */
     const own = px.byteOffset === 0 && px.byteLength === px.buffer.byteLength ? px : px.slice()
-    worker.postMessage({ id, px: own.buffer, w, h, channels }, [own.buffer as ArrayBuffer])
+    worker.postMessage({ id, px: own.buffer, w, h, channels }, [own.buffer])
     return job.promise
   }
 }

@@ -5,9 +5,9 @@
   "ignorePatterns": ["node_modules", ".tmp", ".lane", "**/*.md"],
   "overrides": [
     {
-      // The names of the page's debug handles, and of the private xterm.js fields it reads
-      // because the terminal has no public API for the size of a cell.
-      "files": ["web/app.js", "web/globals.d.ts"],
+      // The page's debug handles, and the private xterm.js fields that have no public API: the
+      // size of a cell (page) and a row's cells past the edge of the grid (server).
+      "files": ["web/app.js", "server/screen.ts"],
       "rules": {
         "no-underscore-dangle": [
           "error",

@@ -10,21 +10,31 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 
-const GLOBALS = ['window', 'document', 'requestAnimationFrame', 'fetch', 'createImageBitmap']
-const saved = new Map()
+import type { Op } from '../server/wire.ts'
+// oxlint-disable-next-line import/no-unassigned-import -- a classic page script: importing it defines HerdrKittyView, which reads the faked globals only later
+import './kitty-view.js'
 
-let callbacks = []
+const GLOBALS = ['window', 'document', 'requestAnimationFrame', 'fetch', 'createImageBitmap']
+const saved = new Map<string, unknown>()
+
+let callbacks: (() => void)[] = []
 /* url -> lands the decode of that url */
-let decoding = new Map()
+let decoding = new Map<string, () => void>()
 /* one entry per drawn frame: the urls of the bitmaps it drew, in order */
-let drawn = []
+let drawn: string[][] = []
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-beforeAll(async () => {
-  for (const name of GLOBALS) saved.set(name, globalThis[name])
-  globalThis.window = { devicePixelRatio: 1 }
-  globalThis.document = {
+/* The fakes stand in for browser globals this project has no types for. */
+function setGlobal(name: string, value: unknown) {
+  if (value === undefined) Reflect.deleteProperty(globalThis, name)
+  else Reflect.set(globalThis, name, value)
+}
+
+beforeAll(() => {
+  for (const name of GLOBALS) saved.set(name, Reflect.get(globalThis, name))
+  setGlobal('window', { devicePixelRatio: 1 })
+  setGlobal('document', {
     createElement: () => ({
       style: {},
       setAttribute() {},
@@ -33,24 +43,25 @@ beforeAll(async () => {
         clearRect() {
           drawn.push([])
         },
-        drawImage(bitmap) {
-          drawn.at(-1).push(bitmap.url)
+        drawImage(bitmap: { url: string }) {
+          drawn.at(-1)!.push(bitmap.url)
         },
       }),
     }),
-  }
-  globalThis.requestAnimationFrame = (cb) => callbacks.push(cb)
-  globalThis.fetch = async (url) => ({ ok: true, blob: async () => ({ url }) })
-  globalThis.createImageBitmap = (blob) =>
-    new Promise((resolve) => decoding.set(blob.url, () => resolve({ url: blob.url, width: 8, height: 32, close() {} })))
-  await import('./kitty-view.js')
+  })
+  setGlobal('requestAnimationFrame', (cb: () => void) => callbacks.push(cb))
+  setGlobal('fetch', async (url: string) => ({ ok: true, blob: async () => ({ url }) }))
+  setGlobal(
+    'createImageBitmap',
+    (blob: { url: string }) =>
+      new Promise((resolve) =>
+        decoding.set(blob.url, () => resolve({ url: blob.url, width: 8, height: 32, close() {} })),
+      ),
+  )
 })
 
 afterAll(() => {
-  for (const [name, value] of saved) {
-    if (value === undefined) delete globalThis[name]
-    else globalThis[name] = value
-  }
+  for (const [name, value] of saved) setGlobal(name, value)
 })
 
 function view() {
@@ -73,18 +84,27 @@ function frame() {
 }
 
 /** The bitmap behind `url` is decoded now. */
-async function land(url) {
+async function land(url: string) {
   await tick()
-  decoding.get(url)()
+  decoding.get(url)!()
   await tick()
 }
 
-const img = (key, name) => ({ t: 'img', id: key, fmt: 'png', w: 8, h: 32, len: 0, hash: name, url: '/img/' + name })
-const ref = (id, key) => ({ t: 'ref', id, src: key })
-const del = (id) => ({ t: 'del', scope: 'img', id })
+const img = (key: number, name: string): Op => ({
+  t: 'img',
+  id: key,
+  fmt: 'png',
+  w: 8,
+  h: 32,
+  len: 0,
+  hash: name,
+  url: '/img/' + name,
+})
+const ref = (id: number, key: number): Op => ({ t: 'ref', id, src: key })
+const del = (id: number): Op => ({ t: 'del', scope: 'img', id })
 /** herdr places a figure one row at a time, each row a slice of the image */
-const rows = (id, top = 3) =>
-  [0, 1].map((y) => ({
+const rows = (id: number, top = 3) =>
+  [0, 1].map((y): Op => ({
     t: 'place',
     id,
     pid: y + 1,
@@ -97,7 +117,7 @@ const rows = (id, top = 3) =>
     off: [0, 0],
   }))
 
-async function shown(kv) {
+async function shown(kv: HerdrKittyView) {
   kv.applyOps([img(-1, 'a'), ref(1, -1), ...rows(1)])
   await land('/img/a')
   expect(frame()).toEqual(['/img/a', '/img/a'])

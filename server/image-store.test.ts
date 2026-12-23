@@ -1,20 +1,21 @@
 import { describe, expect, test } from 'bun:test'
 
-import { createImageStore } from './image-store.ts'
+import { createImageStore, type Encoder } from './image-store.ts'
 
 /* An encoder the test finishes by hand: what the store does while an encode is in flight is
  * exactly the window a page's fetch lands in. */
 function manualEncoder() {
-  const jobs = []
-  const encode = (px, w, h, channels) => {
-    const job = Promise.withResolvers()
+  type Pixels = Parameters<Encoder>[0]
+  const jobs: (PromiseWithResolvers<Pixels> & { px: Pixels; w: number; h: number; channels: 3 | 4 })[] = []
+  const encode: Encoder = (px, w, h, channels) => {
+    const job = Promise.withResolvers<Pixels>()
     jobs.push({ px, w, h, channels, ...job })
     return job.promise
   }
   return { encode, jobs }
 }
 
-const rgba = (w, h) => new Uint8Array(w * h * 4)
+const rgba = (w: number, h: number) => new Uint8Array(w * h * 4)
 
 describe('image-store', () => {
   test('one encode per hash; a fetch during the encode waits for it', async () => {
@@ -25,16 +26,16 @@ describe('image-store', () => {
     expect(jobs).toHaveLength(1)
     const fetched = store.get('aaaaaaaaaaaaaaaa')
     jobs[0].resolve(new Uint8Array([1, 2, 3]))
-    expect([...(await fetched)]).toEqual([1, 2, 3])
+    expect([...(await fetched)!]).toEqual([1, 2, 3])
     expect(await store.get('bbbbbbbbbbbbbbbb')).toBeNull()
   })
 
   test('over budget the least recently used go, never the image that just got ready', async () => {
     const { encode, jobs } = manualEncoder()
     const store = createImageStore({ encode, budgetBytes: 100 })
-    const ready = async (hash, size) => {
+    const ready = async (hash: string, size: number) => {
       store.put(hash, 'rgba', 1, 1, rgba(1, 1))
-      jobs.at(-1).resolve(new Uint8Array(size))
+      jobs.at(-1)!.resolve(new Uint8Array(size))
       await store.get(hash)
     }
     await ready('aaaaaaaaaaaaaaaa', 40)

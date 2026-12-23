@@ -28,9 +28,9 @@ import { contentDisposition, listDir, parseRoots, resolveFile, startDir } from '
 import { BACKPRESSURE_BYTES, createHttpConn, HTTP_BATCH_BYTES, type HttpConn } from './http-transport.ts'
 import { createImageStore, workerEncoder } from './image-store.ts'
 import { createKittyStream, type KittyStream } from './kitty-stream.ts'
-import type { Op } from './ops.ts'
 import { encodePng } from './png.ts'
 import { createScreen, type Screen } from './screen.ts'
+import type { Op } from './wire.ts'
 
 /* ---------- version gate ---------- */
 
@@ -94,8 +94,8 @@ async function readHerdrPrefix(): Promise<string> {
         inKeys = line === '[keys]'
         continue
       }
-      const match = inKeys ? /^prefix\s*=\s*"([^"]+)"/.exec(line) : null
-      if (match) return match[1].trim()
+      const prefix = inKeys ? /^prefix\s*=\s*"(?<chord>[^"]+)"/.exec(line)?.groups?.chord : undefined
+      if (prefix !== undefined) return prefix.trim()
     }
   } catch {} /* no readable config -> herdr's own default */
   return 'ctrl+b'
@@ -204,7 +204,7 @@ function prunePastes(): void {
   try {
     const names = readdirSync(PASTE_DIR)
       .filter((n) => n.startsWith('paste-'))
-      .sort()
+      .toSorted()
     for (const n of names.slice(0, Math.max(0, names.length - PASTE_KEEP))) {
       rmSync(join(PASTE_DIR, n), { force: true })
     }
@@ -262,7 +262,7 @@ interface PtyHandle {
 /** Spawned herdr client: PTY plus lifecycle. Named so callers don't couple to Bun.spawn. */
 interface HerdrClientProc {
   readonly pid: number
-  readonly terminal: PtyHandle | null
+  readonly terminal: PtyHandle | undefined
   kill(signal?: number | NodeJS.Signals): void
 }
 
@@ -409,26 +409,40 @@ function trySnapshot(seat: Seat): void {
   const at = seat.seq
   const { modes, ops } = seat.ks.snapshot()
   for (const op of ops) if (op.t === 'img' && images.has(op.hash)) op.url = '/img/' + op.hash
-  void screen.snapshot().then((cells) => {
-    if (seat.conn !== conn || seat.snap !== 'taking') return
-    seat.snap = null
-    const after = keptFrom(seat, at)
-    if (!after) return wantSnapshot(seat) /* what came meanwhile is no longer all kept */
-    /* for the page's count: these two frames are the snapshot, frame `at` comes next */
-    conn.send(JSON.stringify({ t: 'snapshot', seq: at, frames: 2 }))
-    const term = new Uint8Array(1 + cells.length + modes.length)
-    term[0] = TAG_TERM
-    term.set(cells, 1)
-    term.set(modes, 1 + cells.length)
-    seat.skipping = false
-    snapshotsSent++
-    sendFrame(conn, term, true)
-    sendFrame(conn, opsFrame(ops, []), true)
-    for (const frame of after) {
-      if (seat.skipping) break /* behind again already: the next snapshot covers the rest */
-      sendFrame(conn, frame, frame[0] === TAG_OPS)
-    }
-  })
+  void sendSnapshot(seat, conn, at, screen.snapshot(), modes, ops)
+}
+
+/** The rest of trySnapshot, once the cells of the screen as of frame `at` are here. */
+async function sendSnapshot(
+  seat: Seat,
+  conn: Conn,
+  at: number,
+  screenCells: Promise<Uint8Array>,
+  modes: Uint8Array,
+  ops: Op[],
+): Promise<void> {
+  const cells = await screenCells
+  if (seat.conn !== conn || seat.snap !== 'taking') return
+  seat.snap = null
+  const after = keptFrom(seat, at)
+  if (!after) {
+    wantSnapshot(seat) /* what came meanwhile is no longer all kept */
+    return
+  }
+  /* for the page's count: these two frames are the snapshot, frame `at` comes next */
+  conn.send(JSON.stringify({ t: 'snapshot', seq: at, frames: 2 }))
+  const term = new Uint8Array(1 + cells.length + modes.length)
+  term[0] = TAG_TERM
+  term.set(cells, 1)
+  term.set(modes, 1 + cells.length)
+  seat.skipping = false
+  snapshotsSent++
+  sendFrame(conn, term, true)
+  sendFrame(conn, opsFrame(ops, []), true)
+  for (const frame of after) {
+    if (seat.skipping) break /* behind again already: the next snapshot covers the rest */
+    sendFrame(conn, frame, frame[0] === TAG_OPS)
+  }
 }
 
 function sendFrame(conn: Conn, frame: Uint8Array, compress: boolean): void {
@@ -515,7 +529,7 @@ function opsFrame(ops: Op[], payloads: Uint8Array[]): Uint8Array {
 
 /** v3: the pixels go to the shared store and the page fetches them by URL. Pixels that cannot
  * be served get no URL; the page reports the miss as it would a bad decode. */
-function storePixels(ops: Op[], payloads: Uint8Array[]): void {
+function storePixels(ops: Op[], payloads: Uint8Array<ArrayBuffer>[]): void {
   let next = 0
   for (const op of ops) {
     if (op.t !== 'img') continue
@@ -525,7 +539,7 @@ function storePixels(ops: Op[], payloads: Uint8Array[]): void {
   }
 }
 
-function sendOps(seat: Seat, ops: Op[], payloads: Uint8Array[]): void {
+function sendOps(seat: Seat, ops: Op[], payloads: Uint8Array<ArrayBuffer>[]): void {
   /* Terminal bytes first: ops carry resolved cell coordinates, but keeping the two streams
    * in submission order means an image never appears a frame before the text around it. */
   flushPlain(seat)
@@ -748,7 +762,7 @@ function startClient(seat: Seat): HerdrClientProc {
   const cmd = [HERDR_BIN]
   if (SESSION) cmd.push('--session', SESSION)
 
-  const proc = Bun.spawn(cmd, {
+  return Bun.spawn(cmd, {
     cwd: HOME,
     env,
     terminal: {
@@ -770,7 +784,6 @@ function startClient(seat: Seat): HerdrClientProc {
       } catch {}
     },
   })
-  return proc as unknown as HerdrClientProc
 }
 
 /* The URL names the content, so what it returns never changes: the browser may keep it for
@@ -779,9 +792,7 @@ function startClient(seat: Seat): HerdrClientProc {
 async function serveImage(hash: string): Promise<Response> {
   const png = await images.get(hash)
   if (!png) return new Response('not found', { status: 404 })
-  /* every PNG here sits on a plain ArrayBuffer (a worker transfer or a decoded payload); the
-   * type only says ArrayBufferLike */
-  return new Response(png as Uint8Array<ArrayBuffer>, {
+  return new Response(png, {
     headers: { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000, immutable' },
   })
 }
@@ -850,14 +861,14 @@ function parseConnParams(url: URL, transport: ConnData['transport'] = 'ws'): Con
   const rows = clamp(parseInt(url.searchParams.get('rows') ?? '24', 10) || 24, 10, 200)
   const v = parseInt(url.searchParams.get('v') ?? '', 10)
   const tab = url.searchParams.get('tab') ?? ''
-  const resume = /^([0-9a-f]{16})\.(\d{1,15})$/.exec(url.searchParams.get('resume') ?? '')
+  const resume = /^(?<gen>[0-9a-f]{16})\.(?<seq>\d{1,15})$/.exec(url.searchParams.get('resume') ?? '')?.groups
   return {
     transport,
     cols,
     rows,
     proto: v >= 3 ? 3 : v === 2 ? 2 : 1,
     tab: /^[0-9a-f]{16,64}$/.test(tab) ? tab : null,
-    resume: resume ? { gen: resume[1], seq: Number(resume[2]) } : null,
+    resume: resume ? { gen: resume.gen, seq: Number(resume.seq) } : null,
     flow: { sent: 0, acked: null },
     seat: null,
   }
@@ -1026,14 +1037,14 @@ async function handleHttp(req: Request, url: URL, srv: Bun.Server<ConnData>): Pr
       onBackpressure: () => {
         sendBackpressure++
       },
-      onClose(conn, code, reason) {
+      onClose(closed, code, reason) {
         if (httpClosed.size >= MAX_HTTP_CLOSED) {
           const oldest = httpClosed.keys().next().value
           if (oldest !== undefined) httpClosed.delete(oldest)
         }
         httpClosed.set(sid, { code, reason, expires: Date.now() + HTTP_CLOSED_TTL_MS })
         httpClients--
-        connClose(conn)
+        connClose(closed)
       },
       onDelete: () => httpSessions.delete(sid),
     })
@@ -1135,7 +1146,7 @@ const server = Bun.serve<ConnData>({
     if (url.pathname === '/ws') {
       if (!auth.ok) return new Response('forbidden', { status: 403 })
       if (clients >= MAX_CLIENTS) return new Response('too many clients', { status: 429 })
-      if (srv.upgrade(req, { data: parseConnParams(url) })) return
+      if (srv.upgrade(req, { data: parseConnParams(url) })) return undefined
       return new Response('upgrade failed', {
         status: 400,
         headers: { ...HTTP_NO_STORE, 'x-herdr-web-instance': serverInstance },
@@ -1147,10 +1158,10 @@ const server = Bun.serve<ConnData>({
       return handlePaste(req, url)
     }
 
-    const img = /^\/img\/([0-9a-f]{16})$/.exec(url.pathname)
-    if (img) {
+    const hash = /^\/img\/(?<hash>[0-9a-f]{16})$/.exec(url.pathname)?.groups?.hash
+    if (hash) {
       if (!auth.ok) return new Response('forbidden', { status: 403 })
-      return serveImage(img[1])
+      return serveImage(hash)
     }
 
     const entry = STATIC[url.pathname]
@@ -1159,7 +1170,7 @@ const server = Bun.serve<ConnData>({
 
     const headers: Record<string, string> = {
       'content-type': entry.type,
-      'cache-control': /^\/(fonts|vendor|icons)\//.test(url.pathname) ? 'public, max-age=86400' : 'no-cache',
+      'cache-control': /^\/(?:fonts|vendor|icons)\//.test(url.pathname) ? 'public, max-age=86400' : 'no-cache',
     }
     /* Landing with ?token=... once plants the cookie; every later request rides it. */
     if (auth.viaQuery) {

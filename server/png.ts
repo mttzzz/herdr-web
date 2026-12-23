@@ -23,7 +23,7 @@ function chunk(out: Uint8Array, at: number, type: string, data: Uint8Array): num
 }
 
 /** `px`: w*h pixels of `channels` bytes each (4 = RGBA, 3 = RGB), rows top to bottom. */
-export function encodePng(px: Uint8Array, w: number, h: number, channels: 3 | 4): Uint8Array {
+export function encodePng(px: Uint8Array, w: number, h: number, channels: 3 | 4): Uint8Array<ArrayBuffer> {
   const stride = w * channels
   /* Up filter on every row (each byte minus the one above it): UI screenshots repeat row to
    * row, so the filtered rows are mostly zeros. Measured on a real screenshot: 8.7x at zlib

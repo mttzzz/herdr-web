@@ -13,7 +13,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - The plugin's build step installs the runtime dependencies only (`bun install --production`).
-- Development: Bun's built-in `bun lint`, `bun fmt` and `bun check` (Bun 1.5) check the code next to `bun test`, and CI runs all four on Bun 1.5.0.
+- Development: `bun run check` runs the format, lint and type checks (built into Bun 1.5) and the tests, and CI runs the same on Bun 1.5.0. The page and the tests are type-checked too.
 
 ### Fixed
 

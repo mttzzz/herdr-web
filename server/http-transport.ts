@@ -71,15 +71,6 @@ export function createHttpConn({
   let pending: ((body: Uint8Array<ArrayBuffer>) => void) | undefined
   let flushQueued = false
 
-  function waitForPoll() {
-    if (readyState !== 1) return
-    clearTimeout(idle)
-    // The browser may still be downloading the previous batch. Allow its
-    // request timeout and the usual gap before it retries or acknowledges.
-    const reading = offered > acked ? hold + 10_000 : 0
-    idle = setTimeout(() => conn.close(1001, 'poll idle'), Math.min(idleMs + reading, 2_147_483_647))
-  }
-
   function remove() {
     deleted = true
     clearTimeout(expiry)
@@ -197,8 +188,9 @@ export function createHttpConn({
       } catch {
         return 400
       }
+      let number = from
       for (const { kind, payload } of records) {
-        if (from++ < received) continue
+        if (number++ < received) continue
         // A send may race with a server close. Keep the close code on the poll
         // path and discard input to the seat after it has detached.
         if (readyState === 1) onMessage(conn, kind === TEXT ? decoder.decode(payload) : payload)
@@ -207,6 +199,16 @@ export function createHttpConn({
       return 204
     },
   }
+
+  function waitForPoll() {
+    if (readyState !== 1) return
+    clearTimeout(idle)
+    // The browser may still be downloading the previous batch. Allow its
+    // request timeout and the usual gap before it retries or acknowledges.
+    const reading = offered > acked ? hold + 10_000 : 0
+    idle = setTimeout(() => conn.close(1001, 'poll idle'), Math.min(idleMs + reading, 2_147_483_647))
+  }
+
   waitForPoll()
   return conn
 }

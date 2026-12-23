@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from 'bun:test'
 
 import { BINARY, CLOSE, TEXT, decodeRecords, encodeRecord } from '../server/http-transport.ts'
+// oxlint-disable-next-line import/no-unassigned-import -- a classic page script: importing it defines HerdrHttpSocket
 import './http-socket.js'
 
 const originalFetch = globalThis.fetch
@@ -8,10 +9,18 @@ const token = 'example-token'
 const wsUrl = `wss://herdr.example/ws?v=3&token=${token}`
 const sid = 'ab'.repeat(16)
 const encoder = new TextEncoder()
-const text = (s) => encodeRecord(TEXT, encoder.encode(s))
-const close = (code) => encodeRecord(CLOSE, Uint8Array.of(code & 255, code >> 8))
+const text = (s: string) => encodeRecord(TEXT, encoder.encode(s))
+const close = (code: number) => encodeRecord(CLOSE, Uint8Array.of(code & 255, code >> 8))
 
-let socket
+/* What the fakes read of the options web/http-socket.js passes to fetch. */
+interface PageRequest {
+  method?: string
+  signal: AbortSignal
+  headers: Record<string, string>
+  body: Uint8Array
+}
+
+let socket: HerdrSocket | null
 
 beforeEach(() => {
   socket = null
@@ -23,8 +32,13 @@ afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
-function mockFetch(handler, hold = 25) {
-  globalThis.fetch = async (url, options) => {
+/* Bun's fetch type also has `preconnect`, which the page never calls; a fake declares only what it reads. */
+function replaceFetch(fake: (url: never, options: never) => Promise<Response>) {
+  globalThis.fetch = fake as typeof fetch
+}
+
+function mockFetch(handler: (url: URL, options: PageRequest) => Response | Promise<Response>, hold = 25) {
+  replaceFetch(async (url: URL, options: PageRequest) => {
     expect(url.protocol).toBe('https:')
     expect(url.searchParams.get('token')).toBe(token)
     if (url.pathname === '/h/open') {
@@ -34,11 +48,11 @@ function mockFetch(handler, hold = 25) {
     }
     expect(url.searchParams.get('sid')).toBe(sid)
     return handler(url, options)
-  }
+  })
 }
 
-const waitForAbort = (signal) =>
-  new Promise((_, reject) => {
+const waitForAbort = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
   })
 
@@ -46,7 +60,7 @@ test('a retried idle poll can wait the full 25 seconds', async () => {
   jest.useFakeTimers()
   const retryStarted = Promise.withResolvers()
   const nextPoll = Promise.withResolvers()
-  const after = []
+  const after: (string | null)[] = []
   mockFetch((url, { signal }) => {
     if (url.pathname === '/h/close') return new Response(null, { status: 204 })
     after.push(url.searchParams.get('after'))
@@ -55,15 +69,15 @@ test('a retried idle poll can wait the full 25 seconds', async () => {
       retryStarted.resolve()
       return Promise.race([
         waitForAbort(signal),
-        new Promise((resolve) => setTimeout(() => resolve(new Response(new ArrayBuffer(0))), 25_000)),
+        new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(new ArrayBuffer(0))), 25_000)),
       ])
     }
     nextPoll.resolve()
     return waitForAbort(signal)
   }, 25_000)
   socket = new HerdrHttpSocket(wsUrl)
-  const opened = Promise.withResolvers()
-  const closed = []
+  const opened = Promise.withResolvers<object>()
+  const closed: number[] = []
   socket.onopen = opened.resolve
   socket.onclose = ({ code }) => closed.push(code)
   await opened.promise
@@ -80,7 +94,7 @@ test('a retried idle poll can wait the full 25 seconds', async () => {
 test('a throwing message handler closes the transport so the page can resync', async () => {
   jest.spyOn(console, 'error').mockImplementation(() => {})
   mockFetch((url) => (url.pathname === '/h/close' ? new Response(null, { status: 204 }) : new Response(text('hello'))))
-  const done = Promise.withResolvers()
+  const done = Promise.withResolvers<number>()
   socket = new HerdrHttpSocket(wsUrl)
   socket.onmessage = () => {
     throw new Error('handler failed')
@@ -103,7 +117,7 @@ test.each([
           headers: { 'x-herdr-close-code': String(code), 'x-herdr-close-reason': encodeURIComponent(reason) },
         }),
   )
-  const done = Promise.withResolvers()
+  const done = Promise.withResolvers<HerdrSocketClose>()
   socket = new HerdrHttpSocket(wsUrl)
   socket.onclose = done.resolve
   expect(await done.promise).toMatchObject({ code, reason })
@@ -119,17 +133,18 @@ test.each([
 ])(
   'the fallback probe checks capability, capacity and the server instance (%s, %s, %i, %s)',
   async (httpTransport, instance, status, header, expected) => {
-    const checks = []
-    globalThis.fetch = async (url) => {
+    const checks: (string | URL)[] = []
+    replaceFetch(async (url: string | URL) => {
       checks.push(url)
       if (url === '/health') return Response.json({ httpTransport, instance })
       return new Response(null, { status, headers: header ? { 'x-herdr-web-instance': header } : {} })
-    }
+    })
     expect(await HerdrHttpSocket.probe(wsUrl)).toBe(expected)
     expect(checks.length).toBe(httpTransport ? 2 : 1)
     if (httpTransport) {
-      expect(checks[1].protocol).toBe('https:')
-      expect(checks[1].searchParams.get('token')).toBe(token)
+      const check = checks[1] as URL
+      expect(check.protocol).toBe('https:')
+      expect(check.searchParams.get('token')).toBe(token)
     }
   },
 )
@@ -144,8 +159,8 @@ test('dispatches open, text, binary and close in order and acknowledges the clos
     const body = Buffer.concat([text('hello'), encodeRecord(BINARY, Uint8Array.of(0, 7)), close(4000)])
     return new Response(body)
   })
-  const events = []
-  const done = Promise.withResolvers()
+  const events: (string | number | number[])[] = []
+  const done = Promise.withResolvers<void>()
   socket = new HerdrHttpSocket(wsUrl)
   socket.onopen = () => events.push('open')
   socket.onmessage = ({ data }) => events.push(typeof data === 'string' ? data : [...new Uint8Array(data)])
@@ -160,7 +175,7 @@ test('dispatches open, text, binary and close in order and acknowledges the clos
 })
 
 test('a lost poll response retries the same after and a 410 reports an abnormal close', async () => {
-  const after = []
+  const after: (string | null)[] = []
   mockFetch((url) => {
     if (url.pathname === '/h/close') return new Response(null, { status: 204 })
     after.push(url.searchParams.get('after'))
@@ -168,7 +183,7 @@ test('a lost poll response retries the same after and a 410 reports an abnormal 
     if (after.length === 2) throw new TypeError('network down')
     return new Response(null, { status: 410 })
   })
-  const done = Promise.withResolvers()
+  const done = Promise.withResolvers<number>()
   socket = new HerdrHttpSocket(wsUrl)
   socket.onclose = ({ code }) => done.resolve(code)
   expect(await done.promise).toBe(1006)
@@ -176,15 +191,15 @@ test('a lost poll response retries the same after and a 410 reports an abnormal 
 })
 
 test('send batches, retries the original body and waits before sending queued messages', async () => {
-  const sends = []
-  const done = Promise.withResolvers()
+  const sends: [string | null, number[][]][] = []
+  const done = Promise.withResolvers<void>()
   mockFetch((url, { signal, body, headers }) => {
     if (url.pathname === '/h/close') return new Response(null, { status: 204 })
     if (url.pathname === '/h/poll') return waitForAbort(signal)
     expect(headers['content-type']).toBe('application/octet-stream')
     sends.push([url.searchParams.get('from'), [...decodeRecords(body)].map((r) => [...r.payload])])
     if (sends.length === 1) {
-      socket.send('c')
+      socket!.send('c')
       throw new TypeError('response lost')
     }
     if (sends.length === 3) done.resolve()
@@ -192,8 +207,8 @@ test('send batches, retries the original body and waits before sending queued me
   })
   socket = new HerdrHttpSocket(wsUrl)
   socket.onopen = () => {
-    socket.send('a')
-    socket.send(Uint8Array.of(98))
+    socket!.send('a')
+    socket!.send(Uint8Array.of(98))
   }
   await done.promise
   expect(sends).toEqual([
@@ -204,8 +219,8 @@ test('send batches, retries the original body and waits before sending queued me
 })
 
 test('close aborts a poll and releases the session without calling onclose', async () => {
-  const polling = Promise.withResolvers()
-  const released = Promise.withResolvers()
+  const polling = Promise.withResolvers<AbortSignal>()
+  const released = Promise.withResolvers<void>()
   mockFetch((url, { signal, method }) => {
     if (url.pathname === '/h/close') {
       expect(method).toBe('POST')
@@ -216,7 +231,7 @@ test('close aborts a poll and releases the session without calling onclose', asy
     return waitForAbort(signal)
   })
   socket = new HerdrHttpSocket(wsUrl)
-  const events = []
+  const events: HerdrSocketClose[] = []
   socket.onclose = (ev) => events.push(ev)
   const signal = await polling.promise
   socket.close()

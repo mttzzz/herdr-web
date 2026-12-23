@@ -18,19 +18,21 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { Listing } from './wire.ts'
+
 const ROOT = join(import.meta.dir, '..')
 const PORT = 19000 + Math.floor(Math.random() * 1000)
 const PORT_OFF = PORT + 1000
 const BASE = `http://127.0.0.1:${PORT}`
-/* real path: see files.test.js */
+/* real path: see files.test.ts */
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'herdr-web-dl-')))
 const root = join(dir, 'root')
 const TOKEN = 't'.repeat(32)
 const NAME = '报告 1.pdf'
 const BODY = randomBytes(3 * 1024 * 1024 + 7)
-const procs = []
+const procs: Bun.Subprocess[] = []
 
-async function start(port, extraEnv) {
+async function start(port: number, extraEnv: Record<string, string>) {
   const proc = Bun.spawn(['bun', join(ROOT, 'server/server.ts')], {
     env: {
       ...process.env,
@@ -87,20 +89,20 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const q = (path) => (path === undefined ? `token=${TOKEN}` : `token=${TOKEN}&path=${encodeURIComponent(path)}`)
-const sha = (buf) => createHash('sha256').update(buf).digest('hex')
+const q = (path?: string) => (path === undefined ? `token=${TOKEN}` : `token=${TOKEN}&path=${encodeURIComponent(path)}`)
+const sha = (buf: Uint8Array) => createHash('sha256').update(buf).digest('hex')
 
 test("list opens at the focused pane's working directory", async () => {
   const res = await fetch(`${BASE}/files/list?${q()}`)
   expect(res.status).toBe(200)
   expect(res.headers.get('cache-control')).toBe('no-store')
-  const listing = await res.json()
+  const listing = (await res.json()) as Listing
   expect(listing.path).toBe(join(root, 'proj'))
   expect(listing.parent).toBe(root)
   const file = listing.entries.find((e) => e.name === NAME)
   expect(file).toMatchObject({ type: 'file', size: BODY.length })
-  expect(listing.entries.find((e) => e.name === '.env').type).toBe('file')
-  expect(listing.entries.find((e) => e.name === 'escape').type).toBe('denied')
+  expect(listing.entries.find((e) => e.name === '.env')?.type).toBe('file')
+  expect(listing.entries.find((e) => e.name === 'escape')?.type).toBe('denied')
 })
 
 test('download is byte-identical, an attachment with the UTF-8 name', async () => {

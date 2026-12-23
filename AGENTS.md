@@ -10,10 +10,13 @@ Rules for anyone changing this repository, coding agents included. What herdr-we
 
 ## Checks
 
-- `bun lint`, `bun fmt --check`, `bun check` and `bun run test` (`bun test server web`), green before every commit; CI runs the same four on Bun 1.5.0, on Linux and macOS. They are Bun's own tools (Bun 1.5): `bunfig.toml` configures the linter (type-aware rules, no warnings allowed) and the formatter, `tsconfig.json` the type checker.
+- **`bun run check` before every push**: `fmt:check`, `lint`, `typecheck` and `test` (`bun test server web`). There is no git hook, so nothing else stops a red push; CI runs the same four on Bun 1.5.0, on Linux and macOS. `bun run fmt` formats, `bun run lint:fix` applies the safe fixes.
+- They are Bun's own tools (Bun 1.5), and all code is under them, tests and the page included. `tsconfig.json` is the server and every test, `web/tsconfig.json` the page: classic scripts without a build step, typed in JSDoc, with the globals they leave in `web/globals.d.ts` and `web/page.d.ts`.
+- `oxlint.base.json` and `oxlint.program.json` are verbatim copies of the rule set in [nuxt-stack](https://github.com/mttzzz/nuxt-stack) (comments in Russian): never edit or format them. What is ours goes into `.oxlintrc.json`: a shared rule may get stricter, never weaker, except in `overrides` for named files with the reason in a comment. A disable comment in the code carries its reason too.
+- A forgotten `await` is fixed with `await`, never with `void`: a check nobody waits for is green whatever breaks. `void` is for event handlers that start work whose errors are handled inside.
 - The tests replace the herdr client with a stub script, so they need no herdr and never touch a session.
-- No `package.json` script named `lint`, `fmt`, `check` or `compile`: `bun <name>` would run the script instead of the built-in command.
-- A wire-protocol change updates `server/protocol.test.js` and the protocol table in docs/how-it-works.md, and keeps older pages working: a tab left open across an update still runs its old bundle ([versions](docs/how-it-works.md#wire-protocol-and-versions)).
+- The scripts call the built-in commands with `--no-script`: `bun lint` alone runs the script of that name, so without the flag a script would call itself.
+- A wire-protocol change updates `server/wire.ts`, `server/protocol.test.ts` and the protocol table in docs/how-it-works.md, and keeps older pages working: a tab left open across an update still runs its old bundle ([versions](docs/how-it-works.md#wire-protocol-and-versions)).
 
 ## Running the mirror while you work
 

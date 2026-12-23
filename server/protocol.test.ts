@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BINARY, HTTP_BATCH_BYTES, decodeRecords, encodeRecord } from './http-transport.ts'
+import type { Op } from './wire.ts'
+// oxlint-disable-next-line import/no-unassigned-import -- only for its side effect: it defines the HerdrHttpSocket global
 import '../web/http-socket.js'
 
 const ROOT = join(import.meta.dir, '..')
@@ -23,10 +25,10 @@ const dir = mkdtempSync(join(tmpdir(), 'herdr-web-proto-'))
 const IMG_ID = 4242
 const PIXELS = 4 * 4 * 4 /* 4x4 rgba */
 
-let proc = null
+let proc: Bun.Subprocess | null = null
 const fake = join(dir, 'fake-herdr.sh')
 
-function startMirror(port, overrides = {}) {
+function startMirror(port: number, overrides: Record<string, string> = {}) {
   return Bun.spawn(['bun', join(ROOT, 'server/server.ts')], {
     env: {
       ...process.env,
@@ -52,7 +54,7 @@ function startMirror(port, overrides = {}) {
   })
 }
 
-async function waitForMirror(port) {
+async function waitForMirror(port: number) {
   const deadline = Date.now() + 15000
   for (;;) {
     try {
@@ -100,71 +102,111 @@ afterAll(() => {
 
 /** Collect binary messages until `ready(frames)` is happy or the timeout hits; `whileOpen`
  * runs before the socket closes. */
-function collect(query, ready, whileOpen = async () => {}, timeoutMs = 8000) {
-  const done = Promise.withResolvers()
+function collect(
+  query: string,
+  ready: (frames: Uint8Array[]) => boolean,
+  whileOpen: () => Promise<void> = async () => {},
+  timeoutMs = 8000,
+) {
+  const done = Promise.withResolvers<Uint8Array[]>()
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?${query}`)
   ws.binaryType = 'arraybuffer'
-  const frames = []
+  const frames: Uint8Array[] = []
   const timer = setTimeout(() => {
     ws.close()
     done.reject(new Error(`timeout; got ${frames.length} frames`))
   }, timeoutMs)
-  ws.onmessage = async (ev) => {
+  const onMessage = (ev: MessageEvent) => {
     if (typeof ev.data === 'string') return
     frames.push(new Uint8Array(ev.data))
     if (!ready(frames)) return
     clearTimeout(timer)
-    ws.onmessage = null
-    try {
-      await whileOpen()
-      done.resolve(frames)
-    } catch (err) {
-      done.reject(err)
-    } finally {
-      ws.close()
-    }
+    ws.removeEventListener('message', onMessage)
+    whileOpen()
+      .then(() => done.resolve(frames), done.reject)
+      .finally(() => ws.close())
   }
-  ws.onerror = (err) => {
+  ws.addEventListener('message', onMessage)
+  ws.addEventListener('error', (err) => {
     clearTimeout(timer)
-    done.reject(new Error(String(err)))
-  }
+    done.reject(new Error('websocket error', { cause: err }))
+  })
   return done.promise
 }
 
-const tagged = (fs) => fs.some((f) => f[0] === 0x01) && fs.some((f) => f[0] === 0x00)
+const tagged = (fs: Uint8Array[]) => fs.some((f) => f[0] === 0x01) && fs.some((f) => f[0] === 0x00)
 
-function terminalText(frames) {
+function terminalText(frames: Uint8Array[]) {
   return Buffer.concat(frames.filter((f) => f[0] === 0x00).map((f) => Buffer.from(f.subarray(1)))).toString('latin1')
 }
 
-function opsOf(frame) {
+function opsOf(frame: Uint8Array) {
   const jsonLen = new DataView(frame.buffer, frame.byteOffset).getUint32(1, true)
-  return { jsonLen, ops: JSON.parse(Buffer.from(frame.subarray(5, 5 + jsonLen)).toString('utf8')).ops }
+  const meta = JSON.parse(Buffer.from(frame.subarray(5, 5 + jsonLen)).toString('utf8')) as { ops: Op[] }
+  return { jsonLen, ops: meta.ops }
 }
 
 /** Every op the page got, in order: herdr's writes reach the server in reads of any size, so
  * one image's transmit and placement may arrive in separate frames. */
-const allOps = (frames) => frames.filter((f) => f[0] === 0x01).flatMap((f) => opsOf(f).ops)
-const placed = (fs) => tagged(fs) && allOps(fs).some((o) => o.t === 'place')
+const allOps = (frames: Uint8Array[]) => frames.filter((f) => f[0] === 0x01).flatMap((f) => opsOf(f).ops)
+const placed = (fs: Uint8Array[]) => tagged(fs) && allOps(fs).some((o) => o.t === 'place')
 
-const health = async () => (await fetch(`http://127.0.0.1:${PORT}/health`)).json()
+/** `value`, which has to be there. */
+function must<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error('missing value')
+  return value
+}
+
+/** The fields of /health the tests read. */
+interface Health {
+  clients: number
+  httpClients: number
+  httpTransport: boolean
+  instance: string
+  parked: number
+  legacyClients: number
+}
+
+/** The answer to /h/open. */
+interface Opened {
+  sid: string
+  hold: number
+}
+
+/** The first message on every socket (see hello() in server.ts). */
+interface Hello {
+  t: 'hello'
+  gen: string
+  seq: number
+  resumed: boolean
+  missed: number
+}
+
+/** The note that the next two frames are a snapshot. */
+interface SnapshotNote {
+  t: 'snapshot'
+  seq: number
+  frames: number
+}
+
+const health = async () => (await (await fetch(`http://127.0.0.1:${PORT}/health`)).json()) as Health
 
 test('a v=3 page gets a URL instead of pixels, and the URL serves them as PNG', async () => {
-  let during
+  let during: Health | undefined
   const frames = await collect('cols=80&rows=24&v=3', placed, async () => {
     during = await health()
   })
-  expect(during.clients).toBe(1)
-  expect(during.legacyClients).toBe(0)
+  expect(during?.clients).toBe(1)
+  expect(during?.legacyClients).toBe(0)
 
   const term = terminalText(frames)
   expect(term).toContain('hello-from-pane')
   expect(term).not.toContain('\x1b_G') /* not one APC byte reaches xterm.js */
 
   /* nor one pixel byte the WebSocket */
-  for (const f of frames.filter((f) => f[0] === 0x01)) expect(f.length).toBe(5 + opsOf(f).jsonLen)
+  for (const f of frames.filter((frame) => frame[0] === 0x01)) expect(f.length).toBe(5 + opsOf(f).jsonLen)
   const ops = allOps(frames)
-  const img = ops.find((o) => o.t === 'img')
+  const img = must(ops.find((o) => o.t === 'img'))
   expect(img).toMatchObject({ fmt: 'png', w: 4, h: 4, len: 0, url: `/img/${img.hash}` })
   expect(ops.find((o) => o.t === 'ref')).toEqual({ t: 'ref', id: IMG_ID, src: img.id })
   expect(ops.find((o) => o.t === 'place')).toMatchObject({ id: IMG_ID, pid: 1, col: 3, row: 5, cols: 6, rows: 3 })
@@ -181,11 +223,11 @@ test('a v=3 page gets a URL instead of pixels, and the URL serves them as PNG', 
 })
 
 test('a v=2 page gets the pixels as PNG inside the frame', async () => {
-  let during
+  let during: Health | undefined
   const frames = await collect('cols=80&rows=24&v=2', placed, async () => {
     during = await health()
   })
-  expect(during.legacyClients).toBe(1) /* the tab runs a bundle from before v3 */
+  expect(during?.legacyClients).toBe(1) /* the tab runs a bundle from before v3 */
 
   const term = terminalText(frames)
   expect(term).toContain('hello-from-pane')
@@ -193,9 +235,9 @@ test('a v=2 page gets the pixels as PNG inside the frame', async () => {
   expect(term).not.toContain('\x1b_G')
 
   const ops = allOps(frames)
-  const opsFrame = frames.find((f) => f[0] === 0x01 && opsOf(f).ops.some((o) => o.t === 'img'))
+  const opsFrame = must(frames.find((f) => f[0] === 0x01 && opsOf(f).ops.some((o) => o.t === 'img')))
   const { jsonLen } = opsOf(opsFrame)
-  const img = ops.find((o) => o.t === 'img')
+  const img = must(ops.find((o) => o.t === 'img'))
   const ref = ops.find((o) => o.t === 'ref')
   const place = ops.find((o) => o.t === 'place')
   expect(img).toMatchObject({ fmt: 'png', w: 4, h: 4 })
@@ -225,19 +267,37 @@ test('a page without a version keeps the raw PTY stream it was built against', a
 
 /** A socket that stays open: frames as they come, the hellos and snapshot notes (with the index
  * of the frame that follows each), and its close code. */
-function openSocket(query, Socket = WebSocket) {
+interface Page {
+  frames: Uint8Array[]
+  hellos: Hello[]
+  snapshots: (SnapshotNote & { at: number })[]
+  closed: Promise<number>
+  text(): string
+  until(pred: () => boolean, timeoutMs?: number): Promise<void>
+  send(obj: object): void
+  input(text: string): void
+  /** a WebSocket's close can be waited for, an HTTP socket's is done at once */
+  close(): Promise<number> | undefined
+}
+
+function openSocket(query: string, Socket: new (wsUrl: string) => HerdrSocket = WebSocket): Page {
   const ws = new Socket(`ws://127.0.0.1:${PORT}/ws?${query}`)
   ws.binaryType = 'arraybuffer'
-  const frames = []
-  const hellos = []
-  const snapshots = []
-  const closed = Promise.withResolvers()
+  const frames: Uint8Array[] = []
+  const hellos: Page['hellos'] = []
+  const snapshots: Page['snapshots'] = []
+  const closed = Promise.withResolvers<number>()
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- HerdrHttpSocket has no addEventListener
   ws.onmessage = (ev) => {
-    if (typeof ev.data !== 'string') return frames.push(new Uint8Array(ev.data))
-    const m = JSON.parse(ev.data)
+    if (typeof ev.data !== 'string') {
+      frames.push(new Uint8Array(ev.data))
+      return
+    }
+    const m = JSON.parse(ev.data) as Hello | SnapshotNote | { t: 'exit' }
     if (m.t === 'hello') hellos.push(m)
     else if (m.t === 'snapshot') snapshots.push({ ...m, at: frames.length })
   }
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener -- HerdrHttpSocket has no addEventListener
   ws.onclose = (ev) => closed.resolve(ev.code)
   return {
     frames,
@@ -245,7 +305,7 @@ function openSocket(query, Socket = WebSocket) {
     snapshots,
     closed: closed.promise,
     text: () => terminalText(frames),
-    async until(pred, timeoutMs = 8000) {
+    async until(pred: () => boolean, timeoutMs = 8000) {
       const end = Date.now() + timeoutMs
       while (!pred()) {
         if (Date.now() > end)
@@ -253,10 +313,10 @@ function openSocket(query, Socket = WebSocket) {
         await Bun.sleep(10)
       }
     },
-    send(obj) {
+    send(obj: object) {
       ws.send(JSON.stringify(obj))
     },
-    input(text) {
+    input(text: string) {
       ws.send(new TextEncoder().encode(text))
     },
     close() {
@@ -266,13 +326,13 @@ function openSocket(query, Socket = WebSocket) {
   }
 }
 
-const pidOf = (text) => /pid-(\d+);/.exec(text)?.[1]
-const pidsIn = (text) => new Set([...text.matchAll(/pid-(\d+);/g)].map((m) => m[1]))
-const v3 = (tab) => `cols=80&rows=24&v=3&tab=${tab}`
-const openHttp = (query) => openSocket(query, HerdrHttpSocket)
-const termBytes = (frames) => frames.filter((f) => f[0] === 0x00).reduce((n, f) => n + f.length - 1, 0)
+const pidOf = (text: string) => /pid-(?<pid>\d+);/.exec(text)?.groups?.pid
+const pidsIn = (text: string) => new Set([...text.matchAll(/pid-(?<pid>\d+);/g)].map((m) => m[1]))
+const v3 = (tab: string) => `cols=80&rows=24&v=3&tab=${tab}`
+const openHttp = (query: string) => openSocket(query, HerdrHttpSocket)
+const termBytes = (frames: Uint8Array[]) => frames.filter((f) => f[0] === 0x00).reduce((n, f) => n + f.length - 1, 0)
 /** the snapshot's terminal frame, as text, and its image ops */
-function snapshotOf(page, i = 0) {
+function snapshotOf(page: Page, i = 0) {
   const { at } = page.snapshots[i]
   expect(page.frames[at][0]).toBe(0x00)
   return { screen: Buffer.from(page.frames[at].subarray(1)).toString('latin1'), ops: opsOf(page.frames[at + 1]).ops }
@@ -290,7 +350,7 @@ test("a tab that comes back gets its running herdr client: the screen, modes and
 
   const back = openSocket(v3(tab))
   await back.until(() => back.text().includes(`repaint-${pid};`))
-  expect(pidsIn(back.text())).toEqual(new Set([pid])) /* no new herdr client started */
+  expect(pidsIn(back.text())).toEqual(new Set([must(pid)])) /* no new herdr client started */
   /* a reloaded page starts from nothing: a reset, the cells herdr drew, the modes it set */
   const { screen, ops } = snapshotOf(back)
   expect(screen.startsWith('\x1bc')).toBe(true)
@@ -299,7 +359,7 @@ test("a tab that comes back gets its running herdr client: the screen, modes and
   expect(back.text().indexOf(screen)).toBeLessThan(back.text().indexOf('repaint-'))
   /* and the image herdr's id shows: by URL, where herdr placed it */
   expect(ops[0]).toEqual({ t: 'reset' })
-  const img = ops.find((o) => o.t === 'img')
+  const img = must(ops.find((o) => o.t === 'img'))
   expect(img).toMatchObject({ fmt: 'png', url: `/img/${img.hash}` })
   expect(ops).toContainEqual({ t: 'ref', id: IMG_ID, src: img.id })
   expect(ops).toContainEqual(expect.objectContaining({ t: 'place', id: IMG_ID }))
@@ -338,7 +398,7 @@ test('a second page with the same tab id takes the seat; the first is told to pi
   const two = openSocket(v3(tab))
   expect(await one.closed).toBe(4000)
   await two.until(() => two.text().includes(`repaint-${pid};`))
-  expect(pidsIn(two.text())).toEqual(new Set([pid]))
+  expect(pidsIn(two.text())).toEqual(new Set([must(pid)]))
   await two.close()
 })
 
@@ -415,16 +475,20 @@ test.each([
   }
 })
 
+/* Bun's WebSocket takes request headers. The DOM types that come in with @xterm's typings
+ * declare the global in this project too, and theirs does not. */
+const BunWebSocket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket
+
 /** Whether a WebSocket to the mirror opens with these request headers. */
-function opens(headers) {
-  return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws?cols=80&rows=24&v=3`, { headers })
-    ws.onopen = () => {
-      ws.close()
-      resolve(true)
-    }
-    ws.onerror = () => resolve(false)
+function opens(headers: Record<string, string>) {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const ws = new BunWebSocket(`ws://127.0.0.1:${PORT}/ws?cols=80&rows=24&v=3`, { headers })
+  ws.addEventListener('open', () => {
+    ws.close()
+    resolve(true)
   })
+  ws.addEventListener('error', () => resolve(false))
+  return promise
 }
 
 /* Auth is off here, as on a LAN that trusts itself. Then only the Origin check keeps a page of
@@ -445,10 +509,10 @@ test("the mirror's own page, same origin, gets in", async () => {
   expect(await opens({ Origin: `http://127.0.0.1:${PORT}` })).toBe(true)
 })
 
-const endpoint = (path) => `http://127.0.0.1:${PORT}/h/${path}`
-const post = (path, init) => fetch(endpoint(path), { method: 'POST', ...init })
+const endpoint = (path: string) => `http://127.0.0.1:${PORT}/h/${path}`
+const post = (path: string, init?: RequestInit) => fetch(endpoint(path), { method: 'POST', ...init })
 
-async function untilHealth(pred) {
+async function untilHealth(pred: (counts: Health) => boolean) {
   const deadline = Date.now() + 2000
   for (;;) {
     const counts = await health()
@@ -467,10 +531,10 @@ test('HTTP hello precedes the same tagged frames and image operations as WebSock
       'cols=80&rows=24&v=3',
       (frames) => placed(frames) && terminalText(frames).includes('tail-text'),
     )
-    const withoutPid = (text) => text.replace(/pid-\d+;/, '')
+    const withoutPid = (text: string) => text.replace(/pid-\d+;/, '')
     expect(withoutPid(page.text())).toBe(withoutPid(terminalText(ws)))
     expect(allOps(page.frames)).toEqual(allOps(ws))
-    const img = allOps(page.frames).find((op) => op.t === 'img')
+    const img = must(allOps(page.frames).find((op) => op.t === 'img'))
     expect(img.url).toBe(`/img/${img.hash}`)
     expect((await fetch(`http://127.0.0.1:${PORT}${img.url}`)).headers.get('content-type')).toBe('image/png')
 
@@ -480,7 +544,7 @@ test('HTTP hello precedes the same tagged frames and image operations as WebSock
     await page.until(() => page.text().includes('from-http') && page.text().includes(`repaint-${pid};`))
     expect(await untilHealth(({ clients }) => clients === 1)).toMatchObject({ clients: 1, httpClients: 1 })
   } finally {
-    page.close()
+    await page.close()
     await untilHealth(({ httpClients }) => httpClients === 0)
   }
 })
@@ -488,26 +552,27 @@ test('HTTP hello precedes the same tagged frames and image operations as WebSock
 test('an HTTP tab resumes the running seat and receives only the frames it missed', async () => {
   const query = v3('91'.repeat(16))
   const first = openHttp(query)
-  let back
+  let back: Page | undefined
   try {
     await first.until(() => first.text().includes('tail-text'))
     const pid = pidOf(first.text())
     const [hello] = first.hellos
     const seen = hello.seq + first.frames.length
-    first.close()
+    await first.close()
     await untilHealth(({ httpClients }) => httpClients === 0)
     writeFileSync(join(dir, `say-${pid}`), 'http-while-away;')
     await Bun.sleep(300)
 
-    back = openHttp(`${query}&resume=${hello.gen}.${seen}`)
-    await back.until(() => back.text().includes('http-while-away;'))
+    const again = openHttp(`${query}&resume=${hello.gen}.${seen}`)
+    back = again
+    await again.until(() => again.text().includes('http-while-away;'))
     await Bun.sleep(200)
     expect(back.hellos[0]).toMatchObject({ resumed: true, gen: hello.gen, seq: seen, missed: back.frames.length })
     expect(back.text()).toBe('http-while-away;')
     expect(back.snapshots).toHaveLength(0)
   } finally {
-    first.close()
-    back?.close()
+    await first.close()
+    await back?.close()
     await untilHealth(({ httpClients }) => httpClients === 0)
   }
 })
@@ -515,21 +580,23 @@ test('an HTTP tab resumes the running seat and receives only the frames it misse
 test('HTTP and WebSocket can each take over the same seat and receive 4000 when displaced', async () => {
   const query = v3('92'.repeat(16))
   const ws = openSocket(query)
-  let http
-  let back
+  let http: Page | undefined
+  let back: Page | undefined
   try {
     await ws.until(() => ws.text().includes('tail-text'))
     const pid = pidOf(ws.text())
-    http = openHttp(query)
+    const second = openHttp(query)
+    http = second
     expect(await ws.closed).toBe(4000)
-    await http.until(() => http.text().includes(`repaint-${pid};`))
-    expect(snapshotOf(http).screen).toContain('hello-from-panetail-text')
-    back = openSocket(query)
-    expect(await http.closed).toBe(4000)
-    await back.until(() => back.text().includes(`repaint-${pid};`))
-    expect(pidsIn(back.text())).toEqual(new Set([pid]))
+    await second.until(() => second.text().includes(`repaint-${pid};`))
+    expect(snapshotOf(second).screen).toContain('hello-from-panetail-text')
+    const third = openSocket(query)
+    back = third
+    expect(await second.closed).toBe(4000)
+    await third.until(() => third.text().includes(`repaint-${pid};`))
+    expect(pidsIn(third.text())).toEqual(new Set([must(pid)]))
   } finally {
-    http?.close()
+    await http?.close()
     if (back) await back.close()
     await ws.close()
   }
@@ -539,7 +606,7 @@ test('a removed HTTP session still reports that it was taken over', async () => 
   const query = v3('93'.repeat(16))
   const opened = await post('open?' + query)
   expect(opened.status).toBe(200)
-  const { sid } = await opened.json()
+  const { sid } = (await opened.json()) as Opened
   const ws = openSocket(query)
   try {
     await ws.until(() => ws.hellos.length === 1)
@@ -563,9 +630,9 @@ test('a removed HTTP session still reports that it was taken over', async () => 
 })
 
 test('a removed HTTP session still reports a normal close', async () => {
-  const { sid } = await (await post('open?v=3')).json()
+  const { sid } = (await (await post('open?v=3')).json()) as Opened
   expect((await post(`close?sid=${sid}`)).status).toBe(204)
-  const poll = (after) => fetch(endpoint(`poll?sid=${sid}&after=${after}`))
+  const poll = (after: number) => fetch(endpoint(`poll?sid=${sid}&after=${after}`))
   const res = await poll(0)
   expect(res.status).toBe(200)
   const count = [...decodeRecords(new Uint8Array(await res.arrayBuffer()))].length
@@ -594,7 +661,7 @@ test('HTTP routes check origin, version, session identity and send size', async 
   const res = await post('open?v=3')
   expect(res.status).toBe(200)
   expect(res.headers.get('cache-control')).toBe('no-store')
-  const { sid, hold } = await res.json()
+  const { sid, hold } = (await res.json()) as Opened
   expect(sid).toMatch(/^[0-9a-f]{32}$/)
   expect(hold).toBe(50)
   try {
@@ -602,7 +669,7 @@ test('HTTP routes check origin, version, session identity and send size', async 
     const [hello] = [...decodeRecords(new Uint8Array(await poll.arrayBuffer()))]
     expect(JSON.parse(new TextDecoder().decode(hello.payload)).t).toBe('hello')
     expect(poll.headers.get('content-type')).toBe('application/octet-stream')
-    const send = (body, from) =>
+    const send = (body: Uint8Array<ArrayBuffer>, from: number) =>
       post(`send?sid=${sid}&from=${from}`, {
         body,
         headers: { 'content-type': 'application/octet-stream' },
@@ -616,7 +683,7 @@ test('HTTP routes check origin, version, session identity and send size', async 
 })
 
 test('HTTP and WebSocket share the active client limit', async () => {
-  const sessions = []
+  const sessions: string[] = []
   const ws = openSocket('v=3')
   try {
     await ws.until(() => ws.hellos.length === 1)
@@ -629,7 +696,8 @@ test('HTTP and WebSocket share the active client limit', async () => {
     for (let i = 0; i < 5; i++) {
       const res = await post('open?v=3')
       expect(res.status).toBe(200)
-      sessions.push((await res.json()).sid)
+      const { sid } = (await res.json()) as Opened
+      sessions.push(sid)
     }
     expect(await health()).toMatchObject({ clients: 6, httpClients: 5 })
     expect((await post('open?v=3')).status).toBe(429)
@@ -649,13 +717,13 @@ test('each HTTP route authenticates independently using the query token or cooki
   const tokenFile = join(dir, 'http-token')
   writeFileSync(tokenFile, token)
   const mirror = startMirror(port, { HERDR_WEB_AUTH: 'token', HERDR_WEB_TOKEN_FILE: tokenFile })
-  const request = (path, options) => fetch(`http://127.0.0.1:${port}/${path}`, options)
+  const request = (path: string, options?: RequestInit) => fetch(`http://127.0.0.1:${port}/${path}`, options)
   try {
     await waitForMirror(port)
     expect((await request('h/open?v=3', { method: 'POST' })).status).toBe(403)
     const res = await request(`h/open?v=3&token=${token}`, { method: 'POST' })
     expect(res.status).toBe(200)
-    const { sid } = await res.json()
+    const { sid } = (await res.json()) as Opened
     for (const [route, method] of [
       ['poll', 'GET'],
       ['send', 'POST'],
@@ -677,8 +745,9 @@ test('turning HTTP transport off disables all HTTP routes', async () => {
   const mirror = startMirror(port, { HERDR_WEB_HTTP_TRANSPORT: 'off', HERDR_WEB_AUTH: 'token' })
   try {
     await waitForMirror(port)
-    const health = await fetch(`http://127.0.0.1:${port}/health`)
-    expect((await health.json()).httpTransport).toBe(false)
+    const reply = await fetch(`http://127.0.0.1:${port}/health`)
+    const counts = (await reply.json()) as Health
+    expect(counts.httpTransport).toBe(false)
     for (const [path, method] of [
       ['open', 'POST'],
       ['poll', 'GET'],

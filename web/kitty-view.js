@@ -25,26 +25,77 @@
    * backstop for a server that does not (one not restarted since the page was loaded). */
   const BACKSTOP_BYTES = 192 * 1024 * 1024
 
+  /** @typedef {import('../server/wire.ts').Op} Op */
+  /** @typedef {Extract<Op, { t: 'img' }>} ImgOp */
+  /** @typedef {Extract<Op, { t: 'place' }>} PlaceOp */
+  /**
+   * Pixels under a page key. `ids` holds the key itself plus every image id bound to it; the
+   * pixels go when the set is empty.
+   * @typedef {{
+   *   bitmap: ImageBitmap | null, w: number, h: number, bytes: number, lastUsed: number, ids: Set<number>
+   * }} Entry
+   */
+  /**
+   * A placement and the pixels it showed when a batch came.
+   * @typedef {{ key: string, p: PlaceOp, srcId: number, entry: Entry }} Shown
+   */
+
+  /**
+   * No URL means the server could not encode those pixels; failing here takes the same miss
+   * path as a broken download.
+   * @param {ImgOp} op
+   */
+  async function decode(op) {
+    if (!op.url) throw new Error('no url: the server could not serve these pixels')
+    const res = await fetch(op.url)
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${op.url}`)
+    return createImageBitmap(await res.blob())
+  }
+
+  /**
+   * @param {CanvasRenderingContext2D} to
+   * @param {Entry} entry
+   * @param {ImageBitmap} bitmap
+   * @param {PlaceOp} p
+   * @param {number} cw
+   * @param {number} ch
+   */
+  function paint(to, entry, bitmap, p, cw, ch) {
+    const crop = p.crop
+    const sx = crop ? crop[0] : 0
+    const sy = crop ? crop[1] : 0
+    const sw = crop && crop[2] ? crop[2] : entry.w - sx
+    const sh = crop && crop[3] ? crop[3] : entry.h - sy
+    if (sw <= 0 || sh <= 0) return
+    const dx = (p.col - 1) * cw + (p.off ? p.off[0] : 0)
+    const dy = (p.row - 1) * ch + (p.off ? p.off[1] : 0)
+    to.drawImage(bitmap, sx, sy, sw, sh, dx, dy, (p.cols || 1) * cw, (p.rows || 1) * ch)
+  }
+
+  /** @param {HerdrKittyOptions} opts */
   function createKittyView(opts) {
     const mount = opts.mount
     const getCell = opts.getCell || (() => ({ w: 8, h: 16 }))
     const getGrid = opts.getGrid || (() => ({ cols: 80, rows: 24 }))
     const onMiss = opts.onMiss || (() => {})
 
-    /* page key -> { bitmap, w, h, bytes, lastUsed, ids:Set } — `ids` holds the key itself
-     * plus every image id bound to it; the pixels go when the set is empty */
+    /** page key -> pixels
+     * @type {Map<number, Entry>} */
     const store = new Map()
-    /* image id -> page key, for ids that show pixels stored under another key */
+    /** image id -> page key, for ids that show pixels stored under another key
+     * @type {Map<number, number>} */
     const alias = new Map()
-    /* "id:pid" -> place op */
+    /** "id:pid" -> place op
+     * @type {Map<string, PlaceOp>} */
     const placements = new Map()
+    /** @type {Set<number>} */
     const missed = new Set()
     /* Placements a batch took off and gave their cells to an image still decoding: they stay on
      * the canvas, under everything else, until no image is decoding in those cells. One herdr
      * frame replaces an image this way (`del` + `img` + `place` over the same cells), and an svg
      * figure from omp 18.7+ does it every 200 ms while it streams. Drawn as the batch said, the
-     * figure blinked out on almost every revision until the new bitmap was decoded.
-     * [{ key, p, srcId, entry }] */
+     * figure blinked out on almost every revision until the new bitmap was decoded. */
+    /** @type {Shown[]} */
     let retiring = []
 
     /* `decoded` counts bitmaps that became drawable; with `pending` (still fetching or decoding)
@@ -60,7 +111,9 @@
       decoded: 0,
     }
 
+    /** @type {HTMLCanvasElement | null} */
     let canvas = null
+    /** @type {CanvasRenderingContext2D | null} */
     let ctx = null
     let cssW = 0
     let cssH = 0
@@ -68,21 +121,22 @@
     let frameHandle = 0
 
     function ensureCanvas() {
-      if (canvas || !mount) return canvas
+      if (canvas || !mount) return
       canvas = document.createElement('canvas')
       canvas.id = 'kitty-canvas'
       canvas.setAttribute('aria-hidden', 'true')
       canvas.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:2'
       mount.appendChild(canvas)
       ctx = canvas.getContext('2d', { alpha: true })
-      return canvas
     }
 
+    /** @param {number} id */
     function resolve(id) {
       const src = alias.get(id)
       return src === undefined ? id : src
     }
 
+    /** @param {number} srcId */
     function referenced(srcId) {
       for (const p of placements.values()) {
         if (resolve(p.id) === srcId) return true
@@ -90,6 +144,7 @@
       return false
     }
 
+    /** @param {number} srcId */
     function release(srcId) {
       const entry = store.get(srcId)
       if (!entry) return
@@ -106,9 +161,8 @@
      * re-send. */
     function evict() {
       if (stats.bytes <= BACKSTOP_BYTES) return
-      const candidates = [...store.entries()]
-        .filter(([srcId]) => !referenced(srcId))
-        .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+      const candidates = [...store.entries()].filter(([srcId]) => !referenced(srcId))
+      candidates.sort((a, b) => a[1].lastUsed - b[1].lastUsed)
       for (const [srcId] of candidates) {
         release(srcId)
         onMiss(srcId)
@@ -117,18 +171,11 @@
       stats.overBudget++
     }
 
-    /* No URL means the server could not encode those pixels; failing here takes the same miss
-     * path as a broken download. */
-    async function decode(op) {
-      if (!op.url) throw new Error('no url: the server could not serve these pixels')
-      const res = await fetch(op.url)
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${op.url}`)
-      return createImageBitmap(await res.blob())
-    }
-
+    /** @param {ImgOp} op */
     function addImage(op) {
       alias.delete(op.id)
       release(op.id)
+      /** @type {Entry} */
       const entry = {
         bitmap: null,
         w: op.w,
@@ -141,30 +188,39 @@
       stats.images = store.size
       stats.bytes += entry.bytes
       missed.delete(op.id)
-      decode(op).then(
-        (bitmap) => {
-          if (store.get(op.id) !== entry) {
-            bitmap.close() /* replaced or evicted while decoding */
-            return
-          }
-          entry.bitmap = bitmap
-          stats.decoded++
-          entry.w = bitmap.width
-          entry.h = bitmap.height
-          schedule()
-        },
-        (err) => {
-          stats.decodeErrors++
-          console.error('[kitty] decode failed for image', op.id, err)
-          release(op.id)
-          onMiss(op.id)
-          schedule() /* what it was to replace is not held for it any more */
-        },
-      )
+      void load(op, entry)
+    }
+
+    /**
+     * @param {ImgOp} op
+     * @param {Entry} entry
+     */
+    async function load(op, entry) {
+      let bitmap
+      try {
+        bitmap = await decode(op)
+      } catch (err) {
+        stats.decodeErrors++
+        console.error('[kitty] decode failed for image', op.id, err)
+        release(op.id)
+        onMiss(op.id)
+        schedule() /* what it was to replace is not held for it any more */
+        return
+      }
+      if (store.get(op.id) !== entry) {
+        bitmap.close() /* replaced or evicted while decoding */
+        return
+      }
+      entry.bitmap = bitmap
+      stats.decoded++
+      entry.w = bitmap.width
+      entry.h = bitmap.height
+      schedule()
     }
 
     /** "col:row" of every placement whose bitmap is still on its way */
     function decodingCells() {
+      /** @type {Set<string>} */
       const cells = new Set()
       for (const p of placements.values()) {
         const entry = store.get(resolve(p.id))
@@ -173,8 +229,11 @@
       return cells
     }
 
-    /** `before`: the placements that were drawn when the batch came. Those it took off or bound
-     * to other pixels are held while an image decodes where they start. */
+    /**
+     * `before`: the placements that were drawn when the batch came. Those it took off or bound
+     * to other pixels are held while an image decodes where they start.
+     * @param {Shown[]} before
+     */
     function retire(before) {
       const decoding = decodingCells()
       if (decoding.size === 0) return
@@ -185,7 +244,9 @@
       }
     }
 
+    /** @param {Op[]} ops */
     function applyOps(ops) {
+      /** @type {Shown[]} */
       const before = []
       for (const [key, p] of placements) {
         const srcId = resolve(p.id)
@@ -236,6 +297,7 @@
       schedule()
     }
 
+    /** @param {number} id */
     function reportMiss(id) {
       if (missed.has(id)) return
       missed.add(id)
@@ -250,7 +312,8 @@
 
     function draw() {
       frameHandle = 0
-      if (!ensureCanvas()) return
+      ensureCanvas()
+      if (!canvas || !ctx) return
       const ratio = window.devicePixelRatio || 1
       const w = mount.clientWidth
       const h = mount.clientHeight
@@ -279,9 +342,10 @@
       /* what is being replaced goes under the rest, and is gone the frame its replacement draws */
       for (const r of retiring) {
         r.entry.lastUsed = now
-        paint(r.entry, r.p, cw, ch)
+        if (r.entry.bitmap) paint(ctx, r.entry, r.entry.bitmap, r.p, cw, ch)
       }
-      const ordered = [...placements.values()].sort((a, b) => a.z - b.z || a.id - b.id)
+      const ordered = [...placements.values()]
+      ordered.sort((a, b) => a.z - b.z || a.id - b.id)
       for (const p of ordered) {
         const entry = store.get(resolve(p.id))
         if (!entry) {
@@ -290,24 +354,12 @@
         }
         if (!entry.bitmap) continue /* still decoding — the next frame paints it */
         entry.lastUsed = now
-        paint(entry, p, cw, ch)
+        paint(ctx, entry, entry.bitmap, p, cw, ch)
       }
     }
 
-    function paint(entry, p, cw, ch) {
-      const crop = p.crop
-      const sx = crop ? crop[0] : 0
-      const sy = crop ? crop[1] : 0
-      const sw = crop && crop[2] ? crop[2] : entry.w - sx
-      const sh = crop && crop[3] ? crop[3] : entry.h - sy
-      if (sw <= 0 || sh <= 0) return
-      const dx = (p.col - 1) * cw + (p.off ? p.off[0] : 0)
-      const dy = (p.row - 1) * ch + (p.off ? p.off[1] : 0)
-      ctx.drawImage(entry.bitmap, sx, sy, sw, sh, dx, dy, (p.cols || 1) * cw, (p.rows || 1) * ch)
-    }
-
     function clear() {
-      for (const srcId of [...store.keys()]) release(srcId)
+      for (const srcId of store.keys()) release(srcId)
       store.clear()
       alias.clear()
       placements.clear()

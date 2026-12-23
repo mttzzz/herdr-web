@@ -6,7 +6,7 @@ import { encodePng } from './png.ts'
 /* Reference decoder for exactly what encodePng writes (8-bit RGB/RGBA, filters None/Up). The
  * browser is the real consumer; this pins the chunk layout, the CRCs (checked with zlib's
  * crc32, not the encoder's) and the filter arithmetic. */
-function decode(png) {
+function decode(png: Uint8Array) {
   const buf = Buffer.from(png)
   expect([...buf.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   const chunks = []
@@ -40,7 +40,7 @@ function decode(png) {
 
 /* Gradients that wrap around 255 in both directions, so the Up filter sees negative and
  * overflowing differences; the odd width catches a stride off by a pixel. */
-function pattern(w, h, channels) {
+function pattern(w: number, h: number, channels: number) {
   const px = Buffer.alloc(w * h * channels)
   for (let i = 0; i < px.length; i++) px[i] = (i * 37 + Math.floor(i / (w * channels)) * 101) & 0xff
   return px

@@ -77,7 +77,7 @@ describe('resolveFile', () => {
   ])('%s (%p) → %d', async (_, path, status) => {
     const r = await resolveFile(roots, path)
     expect(r.ok).toBe(false)
-    expect(r.status).toBe(status)
+    expect(r.ok ? 200 : r.status).toBe(status)
   })
   test('unreadable file → 403', async () => {
     if (process.getuid?.() === 0) return /* root reads anything */
@@ -95,6 +95,7 @@ describe('listDir', () => {
   test('one level, folders first, natural order, hidden files included', async () => {
     const r = await listDir(roots, join(root, 'proj'))
     expect(r.ok).toBe(true)
+    if (!r.ok) throw new Error(r.error)
     const { listing } = r
     expect(listing.path).toBe(join(root, 'proj'))
     expect(listing.parent).toBe(root)
@@ -103,7 +104,7 @@ describe('listDir', () => {
       listing.entries
         .slice(0, 2)
         .map((e) => e.name)
-        .sort(),
+        .toSorted(),
     ).toEqual(['sub', 'subLink'])
     expect(byName['.env'].type).toBe('file')
     expect(byName['report.pdf']).toMatchObject({ type: 'file', size: 3 })
@@ -140,7 +141,7 @@ describe('listDir', () => {
     for (let i = 0; i < 1200; i++) writeFileSync(join(big, `f${i}`), '')
     const r = await listDir(roots, big)
     expect(r.ok && r.listing.entries.length).toBe(1200)
-    expect(r.ok && r.listing.entries.at(-1).name).toBe('f1199')
+    expect(r.ok && r.listing.entries.at(-1)?.name).toBe('f1199')
   })
 })
 
@@ -152,7 +153,7 @@ test('contentDisposition', () => {
 })
 
 describe('startDir', () => {
-  function fake(json, after = '') {
+  function fake(json: string, after = '') {
     const p = join(tmp, `fake-${Math.random().toString(36).slice(2)}.sh`)
     writeFileSync(p, `#!/bin/sh\ncat <<'EOF'\n${json}\nEOF\n${after}\n`)
     chmodSync(p, 0o755)

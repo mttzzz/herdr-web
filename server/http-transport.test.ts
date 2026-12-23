@@ -9,16 +9,35 @@ import {
   createHttpConn,
   decodeRecords,
   encodeRecord,
+  type HttpConn,
 } from './http-transport.ts'
+import type { Conn } from './server.ts'
 
-const text = (s) => encodeRecord(TEXT, new TextEncoder().encode(s))
-const strings = (body) => [...decodeRecords(body)].map(({ payload }) => new TextDecoder().decode(payload))
-const controller = (options = {}) => {
-  const messages = []
-  const closed = Promise.withResolvers()
-  const deleted = Promise.withResolvers()
+const text = (s: string) => encodeRecord(TEXT, new TextEncoder().encode(s))
+/** A poll's batch; a status in its place fails the test. */
+const bytesOf = (answer: Uint8Array | 400 | 410) => {
+  if (typeof answer === 'number') throw new Error(`poll answered ${answer}`)
+  return answer
+}
+const strings = (answer: Uint8Array | 400 | 410) =>
+  [...decodeRecords(bytesOf(answer))].map(({ payload }) => new TextDecoder().decode(payload))
+/** The data of a connection whose page has just arrived; the transport only holds it. */
+const connData = (): Conn['data'] => ({
+  transport: 'http',
+  cols: 80,
+  rows: 24,
+  proto: 3,
+  tab: null,
+  resume: null,
+  flow: { sent: 0, acked: null },
+  seat: null,
+})
+const controller = (options: Partial<Parameters<typeof createHttpConn>[0]> = {}) => {
+  const messages: (string | Uint8Array)[] = []
+  const closed = Promise.withResolvers<Conn>()
+  const deleted = Promise.withResolvers<void>()
   const conn = createHttpConn({
-    data: {},
+    data: connData(),
     hold: 25,
     onMessage: (_, msg) => messages.push(msg),
     onClose: closed.resolve,
@@ -28,12 +47,13 @@ const controller = (options = {}) => {
   return { conn, messages, closed: closed.promise, deleted: deleted.promise }
 }
 
-async function dispose(conn, after = 0) {
+async function dispose(conn: HttpConn, after = 0) {
   conn.close()
+  let seen = after
   for (;;) {
-    const body = await conn.poll(after)
+    const body = await conn.poll(seen)
     if (body === 410) return
-    after += [...decodeRecords(body)].length
+    seen += [...decodeRecords(bytesOf(body))].length
   }
 }
 
@@ -58,7 +78,7 @@ describe('HTTP transport', () => {
       expect(strings(await conn.poll(1))).toEqual(['two'])
       expect(await conn.poll(0)).toBe(400)
       expect(await conn.poll(3)).toBe(400)
-      expect((await conn.poll(2)).byteLength).toBe(0)
+      expect(bytesOf(await conn.poll(2)).byteLength).toBe(0)
     } finally {
       await dispose(conn, 2)
     }
@@ -70,10 +90,10 @@ describe('HTTP transport', () => {
       const first = conn.poll(0)
       const abort = new AbortController()
       const second = conn.poll(0, abort.signal)
-      expect((await first).byteLength).toBe(0)
+      expect(bytesOf(await first).byteLength).toBe(0)
       abort.abort()
-      expect((await second).byteLength).toBe(0)
-      expect((await conn.poll(0)).byteLength).toBe(0)
+      expect(bytesOf(await second).byteLength).toBe(0)
+      expect(bytesOf(await conn.poll(0)).byteLength).toBe(0)
     } finally {
       await dispose(conn)
     }
@@ -105,12 +125,12 @@ describe('HTTP transport', () => {
       expect(conn.send(new Uint8Array(HTTP_BATCH_BYTES))).toBeGreaterThan(HTTP_BATCH_BYTES)
       conn.send('next')
       const first = await conn.poll(0)
-      expect([...decodeRecords(first)]).toHaveLength(1)
+      expect([...decodeRecords(bytesOf(first))]).toHaveLength(1)
       expect(strings(await conn.poll(1))).toEqual(['next'])
       expect(conn.send(new Uint8Array(BACKPRESSURE_BYTES - 5))).toBe(0)
       const poll = conn.poll(2)
       expect(conn.send(new Uint8Array(BACKPRESSURE_BYTES - 5))).toBe(BACKPRESSURE_BYTES)
-      expect((await poll).byteLength).toBe(BACKPRESSURE_BYTES)
+      expect(bytesOf(await poll).byteLength).toBe(BACKPRESSURE_BYTES)
       expect(conn.send('overflow')).toBe(0)
       expect(backpressure).toBe(2)
     } finally {
@@ -124,20 +144,20 @@ describe('HTTP transport', () => {
     conn.close(4000, 'taken over')
     expect(await closed).toBe(conn)
     expect(conn.readyState).toBe(3)
-    const [{ kind, payload }] = [...decodeRecords(await poll)]
+    const [{ kind, payload }] = [...decodeRecords(bytesOf(await poll))]
     expect(kind).toBe(CLOSE)
     expect(new DataView(payload.buffer, payload.byteOffset).getUint16(0, true)).toBe(4000)
     expect(new TextDecoder().decode(payload.subarray(2))).toBe('taken over')
-    expect([...decodeRecords(await conn.poll(0))]).toHaveLength(1)
+    expect([...decodeRecords(bytesOf(await conn.poll(0)))]).toHaveLength(1)
     expect(await conn.poll(1)).toBe(410)
     await deleted
     expect(conn.receive(0, text('late'))).toBe(410)
   })
 
   test('a pending poll prevents idle close, and abort restarts the idle clock', async () => {
-    const closed = Promise.withResolvers()
+    const closed = Promise.withResolvers<Conn>()
     const conn = createHttpConn({
-      data: {},
+      data: connData(),
       hold: 1000,
       idleMs: 20,
       onMessage() {},
@@ -165,7 +185,7 @@ describe('HTTP transport', () => {
       expect(conn.readyState).toBe(1)
       const ack = conn.poll(1)
       jest.advanceTimersByTime(25)
-      expect((await ack).length).toBe(0)
+      expect(bytesOf(await ack).length).toBe(0)
       jest.advanceTimersByTime(15_001)
       expect(conn.readyState).toBe(3)
     } finally {

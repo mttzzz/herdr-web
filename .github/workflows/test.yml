@@ -18,7 +18,7 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun lint
-      - run: bun fmt --check
-      - run: bun check
+      - run: bun run fmt:check
+      - run: bun run lint
+      - run: bun run typecheck
       - run: bun run test

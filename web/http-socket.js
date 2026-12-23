@@ -12,25 +12,36 @@
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
 
+  /** @implements {HerdrSocket} */
   class HttpSocket {
     readyState = 0
     binaryType = 'arraybuffer'
+    /** @type {HerdrSocket['onopen']} */
     onopen = null
+    /** @type {HerdrSocket['onmessage']} */
     onmessage = null
+    /** @type {HerdrSocket['onclose']} */
     onclose = null
 
     #url
     #token
-    #sid
-    #hold
+    #sid = ''
+    #hold = 0
     #after = 0
     #from = 0
+    /** @type {Uint8Array<ArrayBuffer>[]} */
     #pending = []
     #sending = false
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
     #sendTimer
     #lifetime = new AbortController()
 
+    /**
+     * @param {string} wsUrl
+     * @param {AbortSignal} [signal]
+     */
     static async probe(wsUrl, signal) {
+      /** @type {RequestInit} */
       const options = { cache: 'no-store', redirect: 'error', signal }
       try {
         const health = await fetch('/health', options)
@@ -47,6 +58,7 @@
       }
     }
 
+    /** @param {string} wsUrl */
     constructor(wsUrl) {
       const url = new URL(wsUrl)
       url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
@@ -55,6 +67,7 @@
       void this.#open()
     }
 
+    /** @param {string} path */
     #endpoint(path) {
       const url = new URL('/h/' + path, this.#url)
       if (this.#sid) url.searchParams.set('sid', this.#sid)
@@ -99,8 +112,16 @@
 
     // A timeout covers the whole response, including the poll body. Retries do not
     // change the URL or body, so the server can replay a poll and deduplicate a send.
+    /**
+     * The body for a 200, true for another expected status, null when the request is given up.
+     * @param {URL} url
+     * @param {RequestInit} options
+     * @param {number} timeout
+     * @param {number} status
+     */
     async #request(url, options, timeout, status) {
       const lifetime = this.#lifetime.signal
+      /** @type {number | undefined} */
       let deadline
       let retry = 0
       while (!lifetime.aborted) {
@@ -144,11 +165,11 @@
     async #poll() {
       while (this.readyState === 1) {
         const url = this.#endpoint('poll')
-        url.searchParams.set('after', this.#after)
+        url.searchParams.set('after', String(this.#after))
         const buffer = await this.#request(url, {}, this.#hold + 10_000, 200)
         if (this.readyState !== 1) return
         try {
-          if (buffer && this.#dispatch(buffer)) continue
+          if (buffer instanceof ArrayBuffer && this.#dispatch(buffer)) continue
         } catch (err) {
           console.error('[http] message handler failed:', err)
           this.#fail(1011)
@@ -159,6 +180,7 @@
       }
     }
 
+    /** @param {ArrayBuffer} buffer */
     #dispatch(buffer) {
       const view = new DataView(buffer)
       let off = 0
@@ -172,7 +194,7 @@
         if (kind === CLOSE && len >= 2 && off + len === buffer.byteLength) {
           // Acknowledge the terminal record so the server can reclaim the session now.
           const url = this.#endpoint('poll')
-          url.searchParams.set('after', this.#after)
+          url.searchParams.set('after', String(this.#after))
           void fetch(url, { keepalive: true }).catch(() => {})
           const code = view.getUint16(off, true)
           const reason = decoder.decode(new Uint8Array(buffer, off + 2, len - 2))
@@ -188,6 +210,7 @@
       return true
     }
 
+    /** @param {string | Uint8Array<ArrayBuffer>} msg */
     send(msg) {
       if (this.readyState !== 1) return
       const text = typeof msg === 'string'
@@ -228,7 +251,7 @@
           off += record.byteLength
         }
         const url = this.#endpoint('send')
-        url.searchParams.set('from', this.#from)
+        url.searchParams.set('from', String(this.#from))
         const ok = await this.#request(
           url,
           {
@@ -259,6 +282,11 @@
       if (this.#sid) void fetch(this.#endpoint('close'), { method: 'POST', keepalive: true }).catch(() => {})
     }
 
+    /**
+     * @param {number} [code]
+     * @param {number} [status]
+     * @param {string} [reason]
+     */
     #fail(code = 1006, status, reason) {
       if (this.readyState === 3) return
       this.close()

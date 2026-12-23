@@ -28,6 +28,19 @@
     history.replaceState(null, '', url)
   }
 
+  /**
+   * An element of index.html.
+   * @template {Element} T
+   * @param {string} id
+   * @param {new () => T} kind
+   * @returns {T}
+   */
+  function byId(id, kind) {
+    const el = document.getElementById(id)
+    if (!(el instanceof kind)) throw new Error(`index.html has no #${id} of the expected kind`)
+    return el
+  }
+
   /* ---------- terminal ---------- */
 
   const FONT = '"JetBrainsMono Nerd Web", monospace'
@@ -54,6 +67,7 @@
    * hidden-textarea + execCommand("copy") trick (still allowed on user gesture,
    * and the copy always lands right after a selection mouseup). */
   const clipboardProvider = {
+    /** @param {string} sel */
     async readText(sel) {
       if (sel !== 'c' || !navigator.clipboard?.readText) return ''
       try {
@@ -62,6 +76,10 @@
         return ''
       }
     },
+    /**
+     * @param {string} sel
+     * @param {string} text
+     */
     async writeText(sel, text) {
       if (sel !== 'c') return
       if (navigator.clipboard?.writeText) {
@@ -82,7 +100,7 @@
         document.execCommand('copy')
       } catch {}
       ta.remove()
-      if (prev && typeof prev.focus === 'function') prev.focus()
+      if (prev && 'focus' in prev && typeof prev.focus === 'function') prev.focus()
     },
   }
   term.loadAddon(new ClipboardAddon.ClipboardAddon(undefined, clipboardProvider))
@@ -94,7 +112,7 @@
     term.loadAddon(new WebLinksAddon.WebLinksAddon((event, uri) => window.open(uri, '_blank', 'noopener')))
   }
 
-  const termEl = document.getElementById('term')
+  const termEl = byId('term', HTMLElement)
   term.open(termEl)
 
   /* Kitty graphics: the server hands over ready operations, this paints them on one canvas
@@ -143,6 +161,7 @@
     const LONG_PRESS_MS = 450 /* under the ~500ms iOS/Android system recognizers */
     const LONG_PRESS_SLOP = 10 /* px of drift still counted as "held still" */
 
+    /** @type {number | null} */
     let touchY = null
     let startX = 0
     let startY = 0
@@ -157,6 +176,10 @@
     /* xterm only reports button 3 off real mouse events, and it attaches its mouseup
      * listener to the document while handling the mousedown — so the pair has to go
      * out back to back. */
+    /**
+     * @param {number} x
+     * @param {number} y
+     */
     function rightClick(x, y) {
       const at = { clientX: x, clientY: y, button: 2, bubbles: true, cancelable: true, view: window }
       const target = screenEl()
@@ -234,6 +257,7 @@
       { passive: false },
     )
 
+    /** @param {TouchEvent} e */
     function endTouch(e) {
       cancelLongPress()
       /* A scroll gesture must not click-focus a pane, and the long press already sent
@@ -248,15 +272,13 @@
     termEl.addEventListener('touchcancel', endTouch, { passive: false })
   }
 
-  let webgl = null
   try {
-    webgl = new WebglAddon.WebglAddon()
+    const webgl = new WebglAddon.WebglAddon()
     webgl.onContextLoss(() => {
       /* iPad Safari likes to drop GL contexts; fall back to the canvas renderer. */
       try {
         webgl.dispose()
       } catch {}
-      webgl = null
     })
     term.loadAddon(webgl)
     window.__webgl = webgl /* debug handle, like __term */
@@ -274,15 +296,39 @@
         term.options.theme = { ...term.options.theme }
       })
     })
-  } catch {
-    webgl = null
+  } catch {} /* no WebGL: xterm.js's default renderer stays */
+
+  /* ---------- herdr's prefix key ---------- */
+
+  /**
+   * herdr's binding syntax spells some punctuation out; everything else is a key name.
+   * @type {Record<string, string | undefined>}
+   */
+  const NAMED_KEYS = { esc: 'escape', minus: '-', plus: '+', comma: ',', ampersand: '&', backtick: '`' }
+
+  /** @param {string} spec */
+  function parseChord(spec) {
+    const parts = spec.toLowerCase().split('+')
+    const key = (parts.pop() ?? '').trim()
+    return {
+      ctrl: parts.includes('ctrl'),
+      alt: parts.includes('alt'),
+      shift: parts.includes('shift'),
+      meta: parts.includes('cmd') || parts.includes('super') || parts.includes('meta'),
+      key: NAMED_KEYS[key] ?? key,
+    }
   }
+
+  /* herdr's default; the server's hello frame carries the configured one. */
+  let prefixChord = parseChord('ctrl+b')
+  let prefixPending = false
 
   /* ---------- websocket ---------- */
 
-  const overlay = document.getElementById('overlay')
-  const overlayMsg = document.getElementById('overlay-msg')
+  const overlay = byId('overlay', HTMLElement)
+  const overlayMsg = byId('overlay-msg', HTMLElement)
   const encoder = new TextEncoder()
+  /** @type {HerdrSocket | null} */
   let ws = null
 
   /* Who this tab is, across reloads: sessionStorage belongs to the tab. The server keeps a
@@ -300,6 +346,7 @@
   try {
     tabId = sessionStorage.getItem(TAB_KEY) || ''
   } catch {} /* storage blocked: the id lives as long as the page */
+  /** @param {string} id */
   function setTabId(id) {
     tabId = id
     try {
@@ -312,6 +359,7 @@
    * and the number of the next binary frame. A page that lost only its socket keeps its screen
    * and asks for the frames after it (`?resume=`), so herdr does not repaint; a reload starts
    * from nothing, so this lives in memory only. */
+  /** @type {{ gen: string, seq: number } | null} */
   let stream = null
 
   function wsUrl() {
@@ -325,10 +373,12 @@
     return `${proto}//${location.host}/ws?${q}`
   }
 
+  /** @param {Uint8Array<ArrayBuffer>} bytes */
   function send(bytes) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(bytes)
   }
 
+  /** @param {object} obj */
   function sendJson(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj))
   }
@@ -354,6 +404,10 @@
   let sock = 0
   let parsed = 0
   let ackPending = false
+  /**
+   * @param {number} s
+   * @param {number} n
+   */
   function parsedBytes(s, n) {
     if (s !== sock) return
     parsed += n
@@ -365,6 +419,31 @@
     }, 0)
   }
 
+  /* How this page reaches the server: WebSocket, or HTTP long polling where a network blocks it
+   * (web/http-socket.js). */
+  const TRANSPORT_KEY = 'herdr-web-transport'
+  const HTTP_REMEMBER_MS = 24 * 60 * 60 * 1000
+  const WS_OPEN_TIMEOUTS = [5000, 10_000, 20_000]
+  const autoTransport = mode !== 'http' && mode !== 'ws'
+  /** @type {'ws' | 'http'} */
+  let transport = mode === 'http' ? 'http' : 'ws'
+  let wsTimeoutStep = 0
+  /** @type {{ instance: string, count: number, timedOut: boolean } | null} */
+  let failedUpgrade = null
+  /** @type {AbortController | null} */
+  let fallbackProbe = null
+  let rememberFallback = false
+  try {
+    if (mode === 'auto') localStorage.removeItem(TRANSPORT_KEY)
+    if (autoTransport) {
+      const lastFallback = JSON.parse(localStorage.getItem(TRANSPORT_KEY) ?? 'null')?.connectedAt
+      const age = Date.now() - lastFallback
+      if (Number.isFinite(lastFallback) && age >= 0 && age < HTTP_REMEMBER_MS) transport = 'http'
+    }
+  } catch {}
+  window.__transport = transport
+
+  /** @param {ArrayBuffer} buffer */
   function handleFrame(buffer) {
     const tag = new Uint8Array(buffer, 0, 1)[0]
     if (tag === TAG_TERM) {
@@ -403,25 +482,10 @@
   let closing = false
   let httpPageHidden = false
 
-  const TRANSPORT_KEY = 'herdr-web-transport'
-  const HTTP_REMEMBER_MS = 24 * 60 * 60 * 1000
-  const WS_OPEN_TIMEOUTS = [5000, 10_000, 20_000]
-  const autoTransport = mode !== 'http' && mode !== 'ws'
-  let transport = mode === 'http' ? 'http' : 'ws'
-  let wsTimeoutStep = 0
-  let failedUpgrade = null
-  let fallbackProbe = null
-  let rememberFallback = false
-  try {
-    if (mode === 'auto') localStorage.removeItem(TRANSPORT_KEY)
-    if (autoTransport) {
-      const lastFallback = JSON.parse(localStorage.getItem(TRANSPORT_KEY))?.connectedAt
-      const age = Date.now() - lastFallback
-      if (Number.isFinite(lastFallback) && age >= 0 && age < HTTP_REMEMBER_MS) transport = 'http'
-    }
-  } catch {}
-  window.__transport = transport
-
+  /**
+   * @param {string} url
+   * @param {boolean} timedOut
+   */
   async function checkUpgrade(url, timedOut) {
     const probe = new AbortController()
     fallbackProbe = probe
@@ -436,7 +500,7 @@
         ? {
             instance,
             count: (previous?.count ?? 0) + 1,
-            timedOut: timedOut || previous?.timedOut,
+            timedOut: timedOut || previous?.timedOut === true,
           }
         : null
       // Allow a slow handshake the longest timeout before trying HTTP.
@@ -491,7 +555,9 @@
     prefixPending = false /* a freshly spawned herdr client starts outside prefix mode */
     const useWs = transport === 'ws'
     const url = wsUrl()
-    const conn = (ws = useWs ? new WebSocket(url) : new HerdrHttpSocket(url))
+    /** @type {HerdrSocket} */
+    const conn = useWs ? new WebSocket(url) : new HerdrHttpSocket(url)
+    ws = conn
     conn.binaryType = 'arraybuffer'
     let opened = false
     let timedOut = false
@@ -633,6 +699,7 @@
    * layout, and that is what herdr gets for commands. Typed text is never touched.
    */
 
+  /** @type {Record<string, string[] | undefined>} */
   const US_BY_CODE = {
     Digit1: ['1', '!'],
     Digit2: ['2', '@'],
@@ -661,26 +728,8 @@
   }
 
   /* Keys that can't be a command by themselves, so they don't consume prefix mode. */
+  /** @type {Record<string, 1 | undefined>} */
   const MODIFIER_KEYS = { Shift: 1, Control: 1, Alt: 1, Meta: 1, CapsLock: 1, AltGraph: 1, NumLock: 1, Dead: 1 }
-
-  /* herdr's binding syntax spells some punctuation out; everything else is a key name. */
-  const NAMED_KEYS = { esc: 'escape', minus: '-', plus: '+', comma: ',', ampersand: '&', backtick: '`' }
-
-  function parseChord(spec) {
-    const parts = String(spec).toLowerCase().split('+')
-    const key = (parts.pop() ?? '').trim()
-    return {
-      ctrl: parts.includes('ctrl'),
-      alt: parts.includes('alt'),
-      shift: parts.includes('shift'),
-      meta: parts.includes('cmd') || parts.includes('super') || parts.includes('meta'),
-      key: NAMED_KEYS[key] ?? key,
-    }
-  }
-
-  /* herdr's default; the server's hello frame carries the configured one. */
-  let prefixChord = parseChord('ctrl+b')
-  let prefixPending = false
 
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown' || e.isComposing) return true
@@ -744,9 +793,12 @@
    * Pasting images straight into the terminal is also caught (document capture).
    */
 
-  const ibox = document.getElementById('ibox')
-  const fileInput = document.getElementById('file-input')
+  const ibox = byId('ibox', HTMLTextAreaElement)
+  const fileInput = byId('file-input', HTMLInputElement)
+  /* the path bar of the file browser (below): it takes a paste itself, like the input box */
+  const dlPath = byId('dl-path', HTMLInputElement)
 
+  /** @param {string} name */
   function pasteQuery(name) {
     const q = new URLSearchParams()
     if (token) q.set('token', token)
@@ -760,6 +812,7 @@
     ibox.style.height = Math.min(ibox.scrollHeight, 120) + 'px'
   }
 
+  /** @param {string} text */
   function insertIntoIbox(text) {
     const start = ibox.selectionStart ?? ibox.value.length
     const end = ibox.selectionEnd ?? ibox.value.length
@@ -772,8 +825,12 @@
     iboxAutosize()
   }
 
-  /* Upload files, return their host-side absolute paths (order preserved). */
+  /**
+   * Upload files, return their host-side absolute paths (order preserved).
+   * @param {(File | null)[]} files
+   */
   async function uploadFiles(files) {
+    /** @type {string[]} */
     const paths = []
     for (const f of files) {
       if (!f) continue
@@ -793,8 +850,11 @@
     return paths
   }
 
-  /* Files never sit in the box: they attach to the composer the moment the upload
-   * finishes, so you can keep typing the message right in the terminal. */
+  /**
+   * Files never sit in the box: they attach to the composer the moment the upload
+   * finishes, so you can keep typing the message right in the terminal.
+   * @param {(File | null)[]} files
+   */
   async function attachFiles(files) {
     const paths = await uploadFiles(files)
     if (paths.length) {
@@ -803,9 +863,12 @@
     }
   }
 
-  /* omp attaches a pasted path only when the paste is EXACTLY one absolute path on
+  /**
+   * omp attaches a pasted path only when the paste is EXACTLY one absolute path on
    * one line (leading '@' or extra words turn it into plain text) — so files are
-   * always forwarded as individual bracketed pastes. */
+   * always forwarded as individual bracketed pastes.
+   * @param {string[]} paths
+   */
   function pastePathsIntoPane(paths) {
     for (const p of paths) term.paste(p)
   }
@@ -843,16 +906,16 @@
     void attachFiles(files)
   })
 
-  document.getElementById('send-btn').addEventListener('pointerdown', (e) => {
+  byId('send-btn', HTMLElement).addEventListener('pointerdown', (e) => {
     e.preventDefault()
     sendIbox()
   })
-  document.getElementById('file-btn').addEventListener('pointerdown', (e) => {
+  byId('file-btn', HTMLElement).addEventListener('pointerdown', (e) => {
     e.preventDefault()
     fileInput.click()
   })
   fileInput.addEventListener('change', () => {
-    void attachFiles([...fileInput.files])
+    void attachFiles([...(fileInput.files ?? [])])
     fileInput.value = ''
   })
 
@@ -886,17 +949,22 @@
    * terminal connection.
    */
 
-  const dl = document.getElementById('dl')
-  const dlBox = document.getElementById('dl-box')
-  const dlBtn = document.getElementById('dl-btn')
-  const dlPath = document.getElementById('dl-path')
-  const dlList = document.getElementById('dl-list')
-  const dlMsg = document.getElementById('dl-msg')
-  const dlUp = document.getElementById('dl-up')
+  /** @typedef {import('../server/wire.ts').Listing} Listing */
+  /** @typedef {import('../server/wire.ts').Entry} Entry */
+
+  const dl = byId('dl', HTMLElement)
+  const dlBox = byId('dl-box', HTMLElement)
+  const dlBtn = byId('dl-btn', HTMLElement)
+  const dlList = byId('dl-list', HTMLElement)
+  const dlMsg = byId('dl-msg', HTMLElement)
+  const dlUp = byId('dl-up', HTMLButtonElement)
   const DL_BATCH = 300
   const DL_ICON = { dir: '\uf07b', file: '\uf15b', other: '\uf128', denied: '\uf05e' }
+  /** @type {Listing | null} */
   let dlCurrent = null
+  /** @type {AbortController | null} */
   let dlRequest = null
+  /** @type {WeakMap<Element, () => void>} */
   const dlMore = new WeakMap()
   const dlObserver = new IntersectionObserver(
     (entries) => {
@@ -907,48 +975,81 @@
     { root: dlList, rootMargin: '200px' },
   )
 
-  /* Downloads ride the cookie only: a token in the link would sit in the browser's download
-   * history. The HEAD check before each download goes the same way, so it fails first. */
+  /**
+   * Downloads ride the cookie only: a token in the link would sit in the browser's download
+   * history. The HEAD check before each download goes the same way, so it fails first.
+   * @param {string} endpoint
+   * @param {string | null} path
+   */
   function filesUrl(endpoint, path, select = false) {
     const q = new URLSearchParams()
-    if (path !== null && path !== undefined) q.set('path', path)
+    if (path !== null) q.set('path', path)
     if (select) q.set('select', '1')
     if (token && endpoint === '/files/list') q.set('token', token)
     const s = q.toString()
     return s ? `${endpoint}?${s}` : endpoint
   }
 
-  const errorOf = (res) => {
+  /** @param {Response} res */
+  function errorOf(res) {
     const message = res.headers.get('x-herdr-web-error')
     return message === 'forbidden'
       ? 'Not authorized. Reopen the page with your token link.'
       : message || `HTTP ${res.status}`
   }
 
+  /** @param {unknown} err */
+  function messageOf(err) {
+    return err instanceof Error ? err.message : String(err)
+  }
+
+  /**
+   * @param {string | null} path
+   * @param {boolean} select
+   * @param {AbortSignal} signal
+   * @returns {Promise<Listing>}
+   */
   async function fetchListing(path, select, signal) {
     const res = await fetch(filesUrl('/files/list', path, select), { cache: 'no-store', signal })
     if (!res.ok) throw new Error(errorOf(res))
     return res.json()
   }
 
+  /** @param {number} n */
   function fmtSize(n) {
     if (n < 1024) return `${n} B`
     if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`
     if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`
     return `${(n / 1024 ** 3).toFixed(2)} GB`
   }
+  /** @param {number} x */
+  function pad2(x) {
+    return String(x).padStart(2, '0')
+  }
+  /** @param {number} ms */
   function fmtTime(ms) {
     const d = new Date(ms)
-    const p = (x) => String(x).padStart(2, '0')
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+    const day = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+    return `${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
   }
-  const joinPath = (dir, name) => (dir === '/' ? '' : dir) + '/' + name
+  /**
+   * @param {string} dir
+   * @param {string} name
+   */
+  function joinPath(dir, name) {
+    return (dir === '/' ? '' : dir) + '/' + name
+  }
 
+  /** @param {string} text */
   function setDlMsg(text, isError = false) {
     dlMsg.textContent = text
     dlMsg.classList.toggle('err', isError)
   }
 
+  /**
+   * @param {string} dir
+   * @param {Entry} entry
+   */
   function rowFor(dir, entry) {
     const actionable = entry.type === 'dir' || entry.type === 'file'
     const row = document.createElement(actionable ? 'button' : 'div')
@@ -973,10 +1074,16 @@
     return row
   }
 
-  /* A folder's rows go in a batch at a time: a 10k-entry folder arrives complete, but the
-   * DOM only grows as you scroll to its end. */
+  /**
+   * A folder's rows go in a batch at a time: a 10k-entry folder arrives complete, but the
+   * DOM only grows as you scroll to its end.
+   * @param {string} dir
+   * @param {Entry[]} entries
+   * @param {string} [select]
+   */
   function renderEntries(dir, entries, select) {
     let i = 0
+    /** @type {HTMLElement | null} */
     let sentinel = null
     const at = select === undefined ? -1 : entries.findIndex((entry) => entry.name === select)
     function more() {
@@ -1002,7 +1109,7 @@
       if (i <= at) {
         const last = dlList.lastElementChild
         requestAnimationFrame(() => {
-          if (last.isConnected) more()
+          if (last?.isConnected) more()
         })
       } else if (i < entries.length) {
         sentinel = document.createElement('div')
@@ -1025,6 +1132,7 @@
     dlList.replaceChildren()
   }
 
+  /** @param {string | null} path */
   async function dlLoad(path, select = false) {
     dlRequest?.abort()
     const request = new AbortController()
@@ -1044,10 +1152,11 @@
     } catch (err) {
       if (request.signal.aborted) return
       if (select && dlPath.value === path) dlPath.value = dlCurrent?.path ?? ''
-      setDlMsg(err.message, true)
+      setDlMsg(messageOf(err), true)
     }
   }
 
+  /** @param {string} path */
   async function downloadFile(path) {
     const name = path.slice(path.lastIndexOf('/') + 1)
     /* Checked first: a refused download would otherwise navigate to a bare error page. */
@@ -1055,7 +1164,7 @@
       const res = await fetch(filesUrl('/download', path), { method: 'HEAD', cache: 'no-store' })
       if (!res.ok) throw new Error(errorOf(res))
     } catch (err) {
-      setDlMsg(`${name}: ${err.message}`, true)
+      setDlMsg(`${name}: ${messageOf(err)}`, true)
       return
     }
     const a = document.createElement('a')
@@ -1083,19 +1192,21 @@
   }
 
   dlList.addEventListener('click', (e) => {
-    const row = e.target.closest('.dl-row')
-    if (!row) return
-    if (row.dataset.type === 'dir') {
-      void dlLoad(row.dataset.path)
-    } else if (row.dataset.type === 'file') {
+    const row = e.target instanceof Element ? e.target.closest('.dl-row') : null
+    if (!(row instanceof HTMLElement)) return
+    const { type, path } = row.dataset
+    if (path === undefined) return
+    if (type === 'dir') {
+      void dlLoad(path)
+    } else if (type === 'file') {
       dlList.querySelector('.dl-row.sel')?.classList.remove('sel')
       row.classList.add('sel')
-      void downloadFile(row.dataset.path)
+      void downloadFile(path)
     }
   })
   dlBtn.addEventListener('click', openDl)
-  document.getElementById('dl-close').addEventListener('click', closeDl)
-  document.getElementById('dl-refresh').addEventListener('click', () => {
+  byId('dl-close', HTMLElement).addEventListener('click', closeDl)
+  byId('dl-refresh', HTMLElement).addEventListener('click', () => {
     void dlLoad(dlCurrent?.path ?? null)
   })
   dlUp.addEventListener('click', () => {
@@ -1117,11 +1228,13 @@
   })
 
   /* The button shows only when the server has downloads on (HERDR_WEB_DOWNLOAD_ROOTS). */
-  fetch(filesUrl('/files/list'), { method: 'HEAD', cache: 'no-store' })
-    .then((res) => {
+  async function showDlButton() {
+    try {
+      const res = await fetch(filesUrl('/files/list', null), { method: 'HEAD', cache: 'no-store' })
       if (res.ok) dlBtn.hidden = false
-    })
-    .catch(() => {})
+    } catch {} /* no server: the connection's own overlay says so */
+  }
+  void showDlButton()
 
   /* ---------- resize ---------- */
 
@@ -1143,13 +1256,12 @@
   }
 
   new ResizeObserver(scheduleFit).observe(termEl)
-  if (window.visualViewport) {
-    /* iOS keyboard show/hide resizes the visual viewport, not the layout one. */
-    visualViewport.addEventListener('resize', scheduleFit)
-  }
+  /* iOS keyboard show/hide resizes the visual viewport, not the layout one. */
+  window.visualViewport?.addEventListener('resize', scheduleFit)
 
   /* ---------- toolbar ---------- */
 
+  /** @type {Record<string, string | undefined>} */
   const ESC_SEQS = {
     '\\x1b': '\x1b',
     '\\t': '\t',
@@ -1162,28 +1274,30 @@
   }
 
   for (const btn of document.querySelectorAll('#bar button[data-seq]')) {
+    if (!(btn instanceof HTMLElement)) continue
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault() /* keep focus (and the iOS keyboard) on the terminal */
-      send(encoder.encode(ESC_SEQS[btn.dataset.seq] ?? ''))
+      send(encoder.encode(ESC_SEQS[btn.dataset.seq ?? ''] ?? ''))
       /* The C-b button opens prefix mode exactly like the chord does, so the command key
        * that follows has to be latinized too. */
       if ('prefix' in btn.dataset) prefixPending = !prefixPending
     })
   }
 
+  /** @param {number} delta */
   function bumpFont(delta) {
     fontSize = Math.min(24, Math.max(8, fontSize + delta))
     localStorage.setItem('herdr-web-font-size', String(fontSize))
     term.options.fontSize = fontSize
     scheduleFit()
   }
-  document.getElementById('font-dec').addEventListener('pointerdown', (e) => {
+  byId('font-dec', HTMLElement).addEventListener('pointerdown', (e) => {
     e.preventDefault()
     bumpFont(-1)
   })
-  document.getElementById('font-inc').addEventListener('pointerdown', (e) => {
+  byId('font-inc', HTMLElement).addEventListener('pointerdown', (e) => {
     e.preventDefault()
-    bumpFont(+1)
+    bumpFont(1)
   })
 
   /* ---------- boot ---------- */

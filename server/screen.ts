@@ -58,7 +58,7 @@ export function createScreen(cols: number, rows: number): Screen {
   term.unicode.activeVersion = '11'
   const serializer = new SerializeAddon()
   term.loadAddon(serializer)
-  /* no public API reaches a row's cells past the grid's edge */
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no public API reaches a row's cells past the grid's edge; the version is pinned
   const internals = term as unknown as XtermInternals
   let disposed = false
 

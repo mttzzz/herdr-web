@@ -17,11 +17,11 @@ interface EncodeJob {
 /* The worker's global scope, declared the way Bun's documentation does it. */
 declare var self: Worker
 
-self.onmessage = ({ data }: MessageEvent<EncodeJob>) => {
+self.addEventListener('message', ({ data }: MessageEvent<EncodeJob>) => {
   try {
     const png = encodePng(new Uint8Array(data.px), data.w, data.h, data.channels)
-    postMessage({ id: data.id, png }, [png.buffer as ArrayBuffer])
+    postMessage({ id: data.id, png }, [png.buffer])
   } catch (err) {
     postMessage({ id: data.id, error: String(err) })
   }
-}
+})

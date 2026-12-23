@@ -307,6 +307,7 @@ Reloading the tab upgrades it. `/health` counts pages on an older protocol as `l
 | `server/server.ts` | HTTP and WebSocket server; seats (the herdr clients); auth; resume; flow control; uploads; `/health`. |
 | `server/http-transport.ts` | Long-poll sessions, record framing, replay and send deduplication. |
 | `server/kitty-stream.ts` | Kitty graphics parser: APC → operations, pixel hashing and deduplication, the page's memory budget, terminal-mode tracking. |
+| `server/wire.ts` | Types the server and the page share: image operations, folder listings. |
 | `server/files.ts` | Downloads: the roots, path checks, folder listing, the attachment header. |
 | `server/image-store.ts` | The shared PNG store behind `/img/<hash>`, and the worker-thread encoder. |
 | `server/png.ts`, `server/png-worker.ts` | The PNG encoder and its worker entry point. |
@@ -315,7 +316,8 @@ Reloading the tab upgrades it. `/health` counts pages on an older protocol as `l
 | `web/app.js` | The page: terminal setup, transport selection, reconnect and resume, flow-control acks, touch gestures, keyboard handling, input bar, file browser, toolbar. |
 | `web/http-socket.js` | WebSocket-shaped browser adapter for HTTP long polling. |
 | `web/kitty-view.js` | The image canvas. |
+| `web/globals.d.ts`, `web/page.d.ts` | Types for the page's scripts, which have no modules and no build step. |
 | `web/fonts/`, `web/icons/` | The bundled font (with its OFL license), the favicon and the home-screen icon. |
 | `scripts/web-ctl.sh` | The entry point behind every plugin action. |
 | `herdr-plugin.toml` | The plugin manifest. |
-| `server/*.test.js`, `web/*.test.js` | Tests: wire contract, Kitty parser, PNG encoder and store, headless screen, downloads, image canvas. |
+| `server/*.test.ts`, `web/*.test.ts` | Tests: wire contract, Kitty parser, PNG encoder and store, headless screen, downloads, image canvas. |

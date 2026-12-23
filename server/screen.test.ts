@@ -13,19 +13,19 @@ const ENC = new TextEncoder()
 const ROWS = 10
 
 /** Letters to the last column, a different run on every row (and every `salt`). */
-const row = (y, cols, salt = 0) =>
+const row = (y: number, cols: number, salt = 0) =>
   Array.from({ length: cols }, (_, x) => String.fromCharCode(0x41 + ((x + y + salt) % 26))).join('')
 /** What herdr writes: the alternate screen, every row from its first column to its last. */
-const frame = (cols, salt = 0) =>
+const frame = (cols: number, salt = 0) =>
   ENC.encode(Array.from({ length: ROWS }, (_, y) => `\x1b[${y + 1};1H${row(y, cols, salt)}`).join(''))
 
 /** The rows a fresh page of `cols` shows after writing the snapshot, and how many of them wrapped. */
-async function pageShows(snapshot, cols) {
+async function pageShows(snapshot: Uint8Array, cols: number) {
   const page = new Terminal({ cols, rows: ROWS, scrollback: 0, allowProposedApi: true })
   const { promise, resolve } = Promise.withResolvers()
   page.write(snapshot, resolve)
   await promise
-  const lines = Array.from({ length: ROWS }, (_, y) => page.buffer.active.getLine(y))
+  const lines = Array.from({ length: ROWS }, (_, y) => page.buffer.active.getLine(y)!)
   const shown = { rows: lines.map((l) => l.translateToString(true)), wrapped: lines.filter((l) => l.isWrapped).length }
   page.dispose()
   return shown

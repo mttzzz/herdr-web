@@ -20,7 +20,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import type { ImgFmt, Op } from './ops.ts'
+import type { ImgFmt, Op } from './wire.ts'
 
 const HOME = resolve(process.env.HOME ?? '/tmp')
 
@@ -49,7 +49,7 @@ export interface PushResult {
   plain: Uint8Array[]
   ops: Op[]
   /** payloads for the `img` ops, in the same order */
-  payloads: Uint8Array[]
+  payloads: Uint8Array<ArrayBuffer>[]
 }
 
 /** What a page that starts from nothing, or skipped part of the stream, needs to show what
@@ -229,7 +229,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
 
   let plain: Uint8Array[] = []
   let ops: Op[] = []
-  let payloads: Uint8Array[] = []
+  let payloads: Uint8Array<ArrayBuffer>[] = []
 
   /* ---- herdr frames ----
    * herdr brackets every frame in synchronized output (CSI ? 2026 h … l), and a frame that
@@ -402,7 +402,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
 
   /* ---- graphics commands ---- */
 
-  function payloadOf(keys: Keys, parts: string[]): Uint8Array | null {
+  function payloadOf(keys: Keys, parts: string[]): Uint8Array<ArrayBuffer> | null {
     const b64 = parts.length === 1 ? parts[0] : parts.join('')
     const transport = keys.t ?? 'd'
     if (transport === 'd') return b64 ? Buffer.from(b64, 'base64') : new Uint8Array(0)
@@ -420,7 +420,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
       return null
     }
     try {
-      const bytes = readFileSync(path) as Uint8Array
+      const bytes = readFileSync(path)
       st.transportFile++
       const off = num(keys, 'O', 0)
       const size = num(keys, 'S', 0)
@@ -434,7 +434,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
   }
 
   /** Returns the id the page now shows these pixels under, or 0 when unusable. */
-  function transmit(keys: Keys, bytes: Uint8Array): number {
+  function transmit(keys: Keys, bytes: Uint8Array<ArrayBuffer>): number {
     const id = num(keys, 'i', 0)
     if (!id) return 0
     const f = num(keys, 'f', 32)
@@ -749,7 +749,7 @@ export function createKittyStream(opts: KittyStreamOpts): KittyStream {
     },
     snapshot(): Snapshot {
       const out: Op[] = [{ t: 'reset' }]
-      for (const pix of [...held.values()]) {
+      for (const pix of held.values()) {
         if (!pix.ids) {
           drop(pix)
           continue

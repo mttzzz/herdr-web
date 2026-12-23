@@ -279,14 +279,15 @@ The architecture, the wire protocol and the reasoning behind these choices are i
 ```bash
 bun install
 bun run test      # bun test server web
-bun lint          # lint, type-aware rules included
-bun fmt           # format; bun fmt --check only lists what it would change
-bun check         # type check server/
+bun run fmt       # format
+bun run lint      # lint, type-aware rules included
+bun run typecheck # the server, the page and the tests
+bun run check     # format, lint, types and tests, as CI runs them
 herdr plugin link "$PWD"
 ```
 
 - The tests replace the herdr client with a small script, so they need no running herdr and never touch your session.
-- Development needs Bun 1.5 or newer: the linter, the formatter and the type checker are built into it. `bunfig.toml` configures `bun lint` and `bun fmt`, `tsconfig.json` configures `bun check`, and the one dev dependency, `@types/bun`, gives them Bun's types. CI runs all four on Bun 1.5.0, on Linux and macOS, for pushes to `main` and for pull requests.
+- Development needs Bun 1.5 or newer: the linter, the formatter and the type checker are built into it. `.oxlintrc.json` configures the linter on top of a shared rule set (`oxlint.base.json`, `oxlint.program.json`), `.oxfmtrc.json` the formatter, `tsconfig.json` (server and tests) and `web/tsconfig.json` (the page, typed in JSDoc) the type checker. The one dev dependency, `@types/bun`, gives them Bun's types. CI runs all four on Bun 1.5.0, on Linux and macOS, for pushes to `main` and for pull requests.
 - `bun run start` runs the server by hand. Bun reads a `.env` in the repository root, so put overrides there (the plugin itself reads its `.env` from the config directory). By default a hand-started server shares the plugin's state directory; set `HERDR_WEB_STATE_DIR` to keep a development instance apart, and `HERDR_WEB_PORT` to run it next to the plugin's.
 - Files in `web/` are served from disk on every request, so a page reload picks up an edit; changes in `server/` need a server restart.
 - Layout: `server/` (WebSocket and HTTP server, Kitty graphics parser, PNG store, headless screen), `web/` (page, image canvas, fonts, icons), `scripts/web-ctl.sh` (the entry point behind every action), `herdr-plugin.toml` (manifest). A map of the source files is at the end of [docs/how-it-works.md](docs/how-it-works.md#source-map).

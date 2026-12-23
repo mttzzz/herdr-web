@@ -2,12 +2,13 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { createKittyStream } from './kitty-stream.ts'
+import { createKittyStream, type KittyStream, type KittyStreamOpts } from './kitty-stream.ts'
+import type { Op } from './wire.ts'
 
 const HOME = process.env.HOME ?? '/tmp'
 
-function stream(opts = {}) {
-  const replies = []
+function stream(opts: Partial<KittyStreamOpts> = {}) {
+  const replies: string[] = []
   const ks = createKittyStream({
     cellSize: () => ({ w: 9, h: 18 }),
     grid: () => ({ cols: 80, rows: 24 }),
@@ -18,11 +19,11 @@ function stream(opts = {}) {
 }
 
 /** Feed `text` in fixed-size chunks; returns everything the stream produced. */
-function feed(ks, text, chunkSize = 4096) {
+function feed(ks: KittyStream, text: string, chunkSize = 4096) {
   const bytes = Buffer.from(text, 'latin1')
-  const ops = []
-  const payloads = []
-  const plain = []
+  const ops: Op[] = []
+  const payloads: Buffer[] = []
+  const plain: Buffer[] = []
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const res = ks.push(bytes.subarray(i, Math.min(bytes.length, i + chunkSize)))
     ops.push(...res.ops)
@@ -32,11 +33,11 @@ function feed(ks, text, chunkSize = 4096) {
   return { ops, payloads, plain: Buffer.concat(plain).toString('latin1') }
 }
 
-function rgba(w, h, value) {
+function rgba(w: number, h: number, value: number) {
   return Buffer.alloc(w * h * 4, value)
 }
 
-function transmit(keys, payload, chunkChars = 0) {
+function transmit(keys: string, payload: Buffer, chunkChars = 0) {
   const b64 = payload.toString('base64')
   if (!chunkChars) return `\x1b_G${keys};${b64}\x1b\\`
   const out = []
@@ -49,8 +50,8 @@ function transmit(keys, payload, chunkChars = 0) {
 }
 
 /** What one transmit hands the page: the pixels shipped and the binding of herdr id `id`. */
-function shipped(ops, id) {
-  return { img: ops.find((o) => o.t === 'img'), ref: ops.find((o) => o.t === 'ref' && o.id === id) }
+function shipped(ops: Op[], id: number) {
+  return { img: ops.find((o) => o.t === 'img')!, ref: ops.find((o) => o.t === 'ref' && o.id === id) }
 }
 
 describe('kitty-stream parsing', () => {
@@ -126,7 +127,7 @@ describe('kitty-stream parsing', () => {
       ks,
       '\x1b[20;5H\x1b7\x1b[3;2H\x1b_Ga=p,i=1,p=1,c=2,r=2,q=2\x1b\\\x1b8\x1b_Ga=p,i=1,p=2,c=2,r=2,q=2\x1b\\',
     )
-    expect(ops.map((o) => [o.row, o.col])).toEqual([
+    expect(ops.map((o) => (o.t === 'place' ? [o.row, o.col] : o))).toEqual([
       [3, 2],
       [20, 5],
     ])
@@ -134,7 +135,7 @@ describe('kitty-stream parsing', () => {
 })
 
 describe('kitty-stream image bookkeeping', () => {
-  const imgOf = (res) => res.ops.find((o) => o.t === 'img')
+  const imgOf = (res: { ops: Op[] }) => res.ops.find((o) => o.t === 'img')!
 
   test('pixels ship once under a page key; identical pixels under a new id are a ref', () => {
     const px = rgba(16, 16, 0x21)
@@ -196,7 +197,7 @@ describe('kitty-stream image bookkeeping', () => {
   test('a client miss makes the next transmit carry pixels instead of a ref', () => {
     /* The page names a page key (a `ref` that found nothing, its own eviction) or an image
      * id (a placement with nothing to draw); either way those pixels are gone. */
-    for (const missOf of [(key) => key, () => 1]) {
+    for (const missOf of [(key: number) => key, () => 1]) {
       const px = rgba(8, 8, 7)
       const { ks } = stream()
       const first = imgOf(feed(ks, transmit('a=t,f=32,s=8,v=8,i=1,q=2', px)))
@@ -367,7 +368,7 @@ describe('kitty-stream placement dedup', () => {
  * every 200 ms, and the page drew it blank for ~14 ms each time: the old image's `del` left
  * with the first read of the frame, the new image's `place` with the last one. */
 describe('kitty-stream frames', () => {
-  const del = (id) => `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`
+  const del = (id: number) => `\x1b_Ga=d,d=I,i=${id},q=2\x1b\\`
 
   test("a frame's ops leave together when it closes, however many reads it spans", () => {
     const { ks } = stream()
@@ -391,16 +392,14 @@ describe('kitty-stream frames', () => {
 
   test('ops before a frame and of a frame closed in the same read leave at once; the next, still open, waits', () => {
     const { ks } = stream()
-    const first = ks.push(
-      Buffer.from(del(5) + '\x1b[?2026h' + del(6) + '\x1b[?2026l' + '\x1b[?2026h' + del(7), 'latin1'),
-    )
-    expect(first.ops.map((o) => o.id)).toEqual([5, 6])
-    expect(ks.push(Buffer.from('\x1b[?2026l', 'latin1')).ops.map((o) => o.id)).toEqual([7])
+    const first = ks.push(Buffer.from(del(5) + '\x1b[?2026h' + del(6) + '\x1b[?2026l\x1b[?2026h' + del(7), 'latin1'))
+    expect(first.ops.map((o) => 'id' in o && o.id)).toEqual([5, 6])
+    expect(ks.push(Buffer.from('\x1b[?2026l', 'latin1')).ops.map((o) => 'id' in o && o.id)).toEqual([7])
   })
 })
 
 describe('kitty-stream snapshot for a page that takes over', () => {
-  const modesOf = (ks) => Buffer.from(ks.snapshot().modes).toString('latin1')
+  const modesOf = (ks: KittyStream) => Buffer.from(ks.snapshot().modes).toString('latin1')
 
   test('the last state of every mode herdr set comes back, split reads included', () => {
     const { ks } = stream()
@@ -427,7 +426,7 @@ describe('kitty-stream snapshot for a page that takes over', () => {
     const a = rgba(4, 4, 1)
     const b = rgba(4, 4, 2)
     const { ks } = stream()
-    const keyA = feed(ks, transmit('a=t,f=32,s=4,v=4,i=5,q=2', a)).ops.find((o) => o.t === 'img').id
+    const keyA = feed(ks, transmit('a=t,f=32,s=4,v=4,i=5,q=2', a)).ops.find((o) => o.t === 'img')!.id
     feed(ks, transmit('a=t,f=32,s=4,v=4,i=6,q=2', b))
     feed(ks, '\x1b_Ga=d,d=I,i=6,q=2\x1b\\') /* herdr freed it; the server kept the pixels */
     const place = feed(ks, '\x1b[6;2H\x1b_Ga=p,i=5,p=1,c=8,r=4,q=2\x1b\\').ops[0]

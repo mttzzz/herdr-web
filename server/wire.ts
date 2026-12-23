@@ -1,7 +1,8 @@
 /*
- * The image operations of the wire protocol: made by kitty-stream.ts, carried in an ops frame
- * (tag 0x01), drawn by web/kitty-view.js. Types only, so the page's type check can read them
- * without the server's code.
+ * What the server and the page tell each other, as types: the image operations of an ops frame
+ * (tag 0x01; made by kitty-stream.ts, drawn by web/kitty-view.js) and a folder listing (made by
+ * files.ts, shown by web/app.js). Types only, so the page's type check can read them without
+ * the server's code.
  */
 
 export type ImgFmt = 'png' | 'rgb' | 'rgba'
@@ -31,5 +32,23 @@ export type Op =
     }
   /** `img` with a herdr id: that id is gone, its pixels stay on the page; with a page key:
    * the page drops those pixels */
-  | { t: 'del'; scope: 'all' | 'img' | 'placement'; id?: number; pid?: number }
+  | { t: 'del'; scope: 'img'; id: number }
+  | { t: 'del'; scope: 'placement'; id: number; pid: number }
+  | { t: 'del'; scope: 'all' }
   | { t: 'reset' }
+
+export type EntryType = 'file' | 'dir' | 'other' | 'denied'
+export interface Entry {
+  name: string
+  type: EntryType
+  size: number
+  mtime: number
+}
+/** GET /files/list */
+export interface Listing {
+  path: string
+  parent: string | null
+  /** set when the request named a file: its name, in `path` (the file's folder) */
+  select?: string
+  entries: Entry[]
+}
